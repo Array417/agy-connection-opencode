@@ -4,7 +4,7 @@ OpenCode provider that runs the official Antigravity CLI (`agy acp`) the same wa
 OpenCode's Claude Agent provider runs `claude`:
 
 - agy's own login; the bridge never reads tokens.
-- One persistent ACP session per OpenCode session, working directory and base model.
+- One persistent ACP session per OpenCode session and working directory.
   `agy acp --process-per-session` runs each session in its own worker.
 - agy's built-in tools are turned off by the `opencode-bridge` custom agent (`tools: []`).
   What remains is `call_mcp_tool`, `list_resources`, `read_resource` and `manage_task`
@@ -101,10 +101,10 @@ keys, so the bridge doesn't rely on them.
 ## Session lifecycle
 
 - `x-opencode-session-id` is required. The plugin also requires a resolved directory.
-  A hash of session ID, directory and base model maps to the agy session in
+  A hash of session ID and directory maps to the agy session in
   `~/.local/state/opencode-antigravity-acp/sessions.json` (option `stateFile`).
-  Old ID-only mappings aren't resumed: the first turn after upgrading starts fresh.
-  Effort variants share the base model's session.
+  On upgrade, the first selected model's previous mapping is used if available.
+  Separate old model transcripts aren't merged.
 - Tools or system prompt changed (e.g. agent switch): `session/close` + `session/resume`
   with the new MCP server and prompt. Nothing is replayed.
 - OpenCode restart, idle close (`idleMs`, default 5 min): resumed the same way.
@@ -145,8 +145,10 @@ header classifies requests; it does not authenticate the caller.
 
 ## History and model switching
 
-Each model has its own worker. Within the same OpenCode conversation the bridge
-sends missed turns as a `<conversation-checkpoint>` before the current message.
+All agy models and effort levels share the conversation's worker and native history.
+Model switches use `session/set_config_option` without replaying the conversation.
+After turns with another provider, the bridge sends missed turns as a
+`<conversation-checkpoint>` before the current message.
 This includes user and assistant text, attachment names, tool arguments and results,
 but omits reasoning. Entries are clipped at 4,000 characters; older entries are
 dropped to fit a 24 KB content budget. Editing or undoing an observed user turn

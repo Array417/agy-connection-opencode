@@ -53,7 +53,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
     if (!tools.length) throw new Error("antigravity: primary requests require at least one function tool");
     if (!sessionID?.trim()) throw new Error("antigravity: missing OpenCode session ID");
     const cwd = await this.cwd(sessionID);
-    const key = createHash("sha256").update(JSON.stringify([sessionID, cwd, this.model])).digest("hex");
+    const key = createHash("sha256").update(JSON.stringify([sessionID, cwd])).digest("hex");
     let s = this.host.sessions.get(key);
 
     let events: EventQueue;
@@ -72,7 +72,8 @@ export class AgyLanguageModel implements LanguageModelV3 {
       if (s?.events) this.host.cancel(s); // previous turn interrupted
       const fullSystem = [system, toolSchemaSection(tools)].filter(Boolean).join("\n\n");
       const sig = createHash("sha1").update(JSON.stringify([fullSystem, tools])).digest("hex").slice(0, 12);
-      const cfg = { tools, system: fullSystem, cwd, sig };
+      const legacyKey = createHash("sha256").update(JSON.stringify([sessionID, cwd, this.model])).digest("hex");
+      const cfg = { tools, system: fullSystem, cwd, sig, legacyKey };
 
       const prior = prompt.slice(0, -1).filter((m) => m.role !== "system");
       s = await this.host.ensureSession(key, cfg);
@@ -83,12 +84,11 @@ export class AgyLanguageModel implements LanguageModelV3 {
         blocks.unshift({ type: "text", text: checkpoint(history.missed) });
         this.host.log(`session ${key}: checkpoint with ${history.missed.length} missed messages`);
       }
-      this.host.setSeen(s, [...prior.filter(m => m.role === "user").map(hashUser), hashUser(last)]);
-
       // Effort: OpenCode's variant (model#high), else the legacy "model:high" suffix.
       // OpenCode sends "default" for models without variants: leave agy's own level.
       const variant = options.headers?.[VARIANT_HEADER];
       await this.host.setModel(s, this.model, variant && variant !== "default" ? variant : this.thought);
+      this.host.setSeen(s, [...prior.filter(m => m.role === "user").map(hashUser), hashUser(last)]);
       events = this.host.prompt(s, blocks);
     }
 

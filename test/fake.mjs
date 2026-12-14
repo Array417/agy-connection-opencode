@@ -1,6 +1,7 @@
 // The provider against test/fixtures/fake-agy.mjs: no agy, no quota.
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,12 +81,18 @@ assert.equal(r.out, "gemini-4-neon/low");
 ok("variant -> thought level");
 
 // 4. Restart: a new host (new agy process) resumes the same agy session, nothing replayed.
+const store = JSON.parse(readFileSync(base.stateFile, "utf8"));
+const keyFor = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+const sharedKey = keyFor("s1", process.cwd());
+store[keyFor("s1", process.cwd(), "gemini-4-neon")] = store[sharedKey];
+delete store[sharedKey];
+writeFileSync(base.stateFile, JSON.stringify(store));
 const p2 = providerWith({ idleMs: 299_000 });
 r = await turn(p2.languageModel("gemini-4-neon"), { key: "s1", history: h1, text: "RECALL" });
 assert.match(r.out, /CALL read/);
 assert.ok(!r.out.includes("conversation-checkpoint"));
 assert.ok(logs.some((l) => l.includes("resumed acp")));
-ok("resume after restart");
+ok("resume a legacy per-model session after restart");
 
 // 5. Only missed turns are replayed, without reasoning.
 h1.push({ role: "user", content: txt("my fruit is MANGO") }, { role: "assistant", content: [{ type: "text", text: "noted" }] });
@@ -163,8 +170,12 @@ for (const [key, model, path] of [
 cwd = dir;
 assert.equal((await turn(main, { key: "shared", history, text: "RECALL" })).out, "private");
 const other = isolated.languageModel("fake-orchestrator");
-assert.match((await turn(other, { key: "shared", history, text: "RECALL" })).out, /conversation-checkpoint[\s\S]*private/);
-ok("independent workspaces and sessions; switching models syncs the same conversation");
+const shared = { key: "shared", history };
+assert.match((await turn(other, { ...shared, text: "CONFIG" })).out, /^fake-orchestrator\//);
+assert.equal((await turn(other, { ...shared, text: "RECALL" })).out, "private | RECALL | CONFIG");
+assert.match((await turn(main, { ...shared, text: "CONFIG", variant: "high" })).out, /^gemini-4-neon\/high$/);
+assert.equal((await turn(main, { ...shared, text: "RECALL" })).out, "private | RECALL | CONFIG | RECALL | CONFIG");
+ok("isolated workspaces and sessions; native model round trip without checkpoints");
 
 process.env.FAKE_BAD_TOKEN = "1";
 const bad = providerWith({ idleMs: 280_000 });

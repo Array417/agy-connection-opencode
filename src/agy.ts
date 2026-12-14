@@ -1,5 +1,5 @@
 // Owns the long-running `agy acp` process, the unix socket the MCP shim talks
-// to, and one persistent ACP session per OpenCode session, directory and model.
+// to, and one persistent ACP session per OpenCode session and directory.
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:net";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -80,6 +80,7 @@ export interface Session extends Registration {
 
 /** What OpenCode wants the session to look like for this turn. */
 export interface SessionConfig {
+  legacyKey: string;
   tools: { name: string }[];
   system: string;
   cwd: string;
@@ -210,7 +211,9 @@ export class AgyHost {
     const live = this.sessions.get(key);
     if (live && live.sig === cfg.sig && !forceNew) return live;
 
-    const stored = this.readStore()[key];
+    // On the first turn after upgrading, reuse the selected model's old session.
+    const store = this.readStore();
+    const stored = store[key] ?? store[cfg.legacyKey];
     const known = live ? { acpId: live.acpId, seen: live.seen, contextUsed: live.contextUsed } : stored;
     if (live) await this.close(live, forceNew ? "history diverged" : "config changed");
     // Give each registration its own name rather than trusting agy's collision suffixes.
