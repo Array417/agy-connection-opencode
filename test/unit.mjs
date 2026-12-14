@@ -1,0 +1,73 @@
+// No agy, no quota: history planning and request refusal.
+import assert from "node:assert/strict";
+import { COMPACTION_MARKER, KIND_HEADER, checkpoint, hashUser, plan, transcript } from "../dist/history.js";
+import { createAntigravity } from "../dist/index.js";
+
+const u = (t) => ({ role: "user", content: [{ type: "text", text: t }] });
+const a = (t) => ({ role: "assistant", content: [{ type: "text", text: t }] });
+const h = (...ms) => ms.map(hashUser);
+
+// Normal flow.
+assert.deepEqual(plan([u("1"), a("x")], h(u("1"))), { kind: "continue" });
+// Another model answered turn 2.
+assert.equal(plan([u("1"), a("x"), u("2"), a("y")], h(u("1"))).kind, "catch-up");
+// Undo/edit: history no longer extends what agy saw.
+assert.equal(plan([u("1b"), a("x")], h(u("1"), u("2"))).kind, "restart");
+
+// After the bridge's own compaction: agy still has everything -> continue, not restart.
+const summary = u(`<conversation-checkpoint>\n${COMPACTION_MARKER}\n...\n</conversation-checkpoint>`);
+assert.deepEqual(plan([summary], h(u("1"), u("2"))), { kind: "continue" });
+// ...and a turn after the compaction that agy missed is caught up.
+const p = plan([summary, u("3"), a("z")], h(u("1"), u("2")));
+assert.equal(p.kind, "catch-up");
+assert.equal(p.missed.length, 2);
+// A fresh agy session after compaction gets the summary as history.
+assert.equal(plan([summary], []).kind, "catch-up");
+// OpenCode's real replay puts its own preface before our marker.
+const replay = u(`<conversation-checkpoint>\nThe following is a summary and serialized record of the conversation so far.\n${COMPACTION_MARKER}\n...\n</conversation-checkpoint>`);
+assert.deepEqual(plan([replay], h(u("1"), u("2"))), { kind: "continue" });
+// Merely mentioning the marker (e.g. in a tool result while working on this bridge) is not a compaction.
+const mention = [u("1"), a(`see ${COMPACTION_MARKER} in history.ts`), u(`grep ${COMPACTION_MARKER}`), a("ok")];
+assert.equal(plan(mention, h(u("1"))).kind, "catch-up");
+assert.equal(plan(mention, h(u("1"))).missed.length, 2);
+
+// Transcript keeps text, names tool calls, drops reasoning.
+const t = transcript([u("hi"), { role: "assistant", content: [{ type: "reasoning", text: "secret" }, { type: "tool-call", toolName: "read", input: { filePath: "/a" } }] }]);
+assert.ok(t.includes("[user]\nhi") && t.includes("called read") && !t.includes("secret"));
+
+// Checkpoint clips long text and caps total UTF-8 bytes, keeping the newest entries.
+const bigHistory = [
+  u("OLDEST-MARKER " + "中".repeat(5000)),
+  ...Array.from({ length: 12 }, (_, i) => a(`TURN-${i} ` + "字".repeat(1200))),
+  u("NEWEST-MARKER"),
+];
+const cp = checkpoint(bigHistory);
+assert.ok(Buffer.byteLength(cp, "utf8") < 25000, `checkpoint too large: ${Buffer.byteLength(cp, "utf8")} bytes`);
+assert.ok(cp.includes("[older messages omitted]"));
+assert.ok(cp.includes("NEWEST-MARKER") && !cp.includes("OLDEST-MARKER"));
+assert.ok(cp.includes("</conversation-checkpoint>"));
+
+// Non-agent requests are refused before agy is started.
+const lm = createAntigravity({}).languageModel("gemini-4-neon:high");
+const tool = { type: "function", name: "read", description: "", inputSchema: { type: "object" } };
+const session = { "x-opencode-session-id": "a" };
+const primary = { ...session, [KIND_HEADER]: "primary" };
+for (const kind of [undefined, "", "title", "compaction", "generate", "unknown"]) {
+  const headers = kind === undefined ? session : { ...session, [KIND_HEADER]: kind };
+  await assert.rejects(lm.doStream({ prompt: [u("x")], headers, tools: [tool] }), /expected a primary request/);
+}
+await assert.rejects(lm.doGenerate({ prompt: [u("x")], headers: session, tools: [tool] }), /expected a primary request/);
+await assert.rejects(lm.doStream({ prompt: [u("x")], headers: primary }), /at least one function tool/);
+await assert.rejects(lm.doStream({ prompt: [u("x")], headers: { [KIND_HEADER]: "primary" }, tools: [tool] }), /missing OpenCode session ID/);
+const unresolved = createAntigravity({ resolveCwd: async () => undefined }).languageModel("gemini-4-neon");
+await assert.rejects(unresolved.doStream({ prompt: [u("x")], headers: primary, tools: [tool] }), /cannot resolve session directory/);
+
+// Catalog: agy IDs grouped into base models with effort variants (low -> high order).
+const { group, parseAgyModels } = await import("../dist/catalog.js");
+const g = group(parseAgyModels("Fetching...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n"));
+assert.deepEqual(g, [
+  { id: "gemini-4-neon", name: "Gemini 4 Neon", variants: ["low", "high"] },
+  { id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", variants: [] },
+]);
+
+console.log("unit: PASS");

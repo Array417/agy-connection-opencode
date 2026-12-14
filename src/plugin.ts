@@ -1,0 +1,132 @@
+// OpenCode V2 plugin that keeps auxiliary requests away from agy. Every hook is
+// scoped to the bridge's provider, so other models are unaffected.
+//  - title:         first line of the first user message; no agy call.
+//  - compaction:    plain-text transcript recorded by OpenCode; no agy call.
+//                   agy keeps its own full context (see COMPACTION_MARKER).
+//  - retry:         off; a retry would re-send a turn after agy may have run tools.
+//  - model.request: tags the request kind (the provider refuses anything that
+//                   is not an agent turn) and the selected variant (= effort).
+// It also fills the provider's model list from `agy models`.
+import { Plugin } from "@opencode/plugin";
+import { homedir } from "node:os";
+import { createAntigravity, type AntigravitySettings } from "./provider.js";
+import { join } from "node:path";
+import { FALLBACK, group, isStale, readCache, runAgyModels, toModelInfo, writeCache, type AgyModel } from "./catalog.js";
+import { COMPACTION_MARKER, KIND_HEADER, VARIANT_HEADER, transcript } from "./history.js";
+
+export const DEFAULT_PROVIDER_ID = "antigravity";
+const TITLE_MAX = 60;
+
+export const PROVIDER_PACKAGE = "aisdk:opencode-antigravity-acp";
+
+export default Plugin.define({
+  id: "opencode-antigravity-acp",
+  setup: async (ctx) => {
+    const options = (ctx.options ?? {}) as AntigravitySettings & { providerID?: string; name?: string };
+    const providerID = String(options.providerID ?? DEFAULT_PROVIDER_ID);
+    const scope = { providerID };
+
+    // The provider is registered here (an `aisdk:` package served by the hooks
+    // below), so it shares this module and can resolve each session's directory.
+    const provider = createAntigravity({
+      ...options,
+      resolveCwd: async (sessionID) => {
+        const info = (await ctx.session.get({ sessionID }).catch(() => undefined)) as any;
+        const dir = info?.location?.directory;
+        return dir ? (info.subpath ? join(dir, info.subpath) : dir) : undefined;
+      },
+    });
+
+    // Model list: cached `agy models` output (or a built-in copy) right away,
+    // refreshed in the background when missing or older than a day.
+    const cacheFile = join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "opencode-antigravity-acp", "models.json");
+    const cached = readCache(cacheFile);
+    let models: AgyModel[] = cached?.models ?? FALLBACK;
+    const catalog = await ctx.provider.transform((editor) => {
+      editor.add({
+        info: { id: providerID, name: options.name ?? "Antigravity (agy)", activation: "enabled", package: PROVIDER_PACKAGE } as any,
+        models: group(models).map((m) => toModelInfo(providerID, m)) as any,
+      });
+    });
+    // Show agy in /connect. "external" stores no secret: agy keeps its own
+    // sign-in in the system keyring and the bridge never reads it; connecting
+    // only records that this provider uses agy's login.
+    const integration = await ctx.integration.transform((editor) => {
+      editor.method.update({
+        integrationID: providerID,
+        method: { id: "agy", type: "external", label: "Antigravity CLI login (agy login)" },
+      });
+      editor.update(providerID, (i) => { i.name = options.name ?? "Antigravity (agy)"; });
+    });
+
+    const sdk = await ctx.aisdk.hook("sdk", (input) => {
+      input.sdk = provider;
+    }, scope);
+    const language = await ctx.aisdk.hook("language", (input) => {
+      input.language = provider.languageModel(input.model.id);
+    }, scope);
+    if (!cached || isStale(cached.savedAt)) {
+      void runAgyModels(options.agyPath).then(async (fresh) => {
+        writeCache(cacheFile, fresh);
+        if (JSON.stringify(fresh) === JSON.stringify(models)) return;
+        models = fresh;
+        await ctx.provider.reload();
+      }).catch((e) => console.warn("[opencode-antigravity-acp] agy models failed; using the saved or built-in list:", e?.message ?? e));
+    }
+
+    const registrations = [
+      catalog,
+      integration,
+      sdk,
+      language,
+      await ctx.session.hook("title", async (event) => {
+        // event.messages is OpenCode's title prompt, not the conversation.
+        const context = (await ctx.session.context({ sessionID: event.sessionID }).catch(() => [])) as any[];
+        const first = context.find((m) => m.type === "user" && typeof m.text === "string" && m.text.trim());
+        event.result = titleFrom(first?.text ?? fromTitlePrompt(event.messages as any[]));
+      }, scope),
+
+      await ctx.session.hook("compaction", (event) => {
+        event.result = {
+          summary: [
+            COMPACTION_MARKER,
+            "agy still holds this conversation in its own session; nothing was sent to agy for this compaction.",
+            "Plain-text transcript up to this point (reasoning omitted, tool output clipped):",
+            "",
+            transcript(event.messages as any[]),
+          ].join("\n"),
+        };
+      }, scope),
+
+      await ctx.session.hook("retry", (event) => {
+        event.decision = { retry: false };
+      }, scope),
+
+      await ctx.session.hook("model.request", (event) => {
+        event.headers[KIND_HEADER] = event.kind;
+        if (event.model.variant) event.headers[VARIANT_HEADER] = event.model.variant;
+      }, scope),
+    ];
+
+    return async () => {
+      await Promise.all(registrations.map((r) => r.dispose().catch(() => undefined)));
+      await provider.shutdown().catch(() => undefined);
+    };
+  },
+});
+
+function titleFrom(text: string): string {
+  const line = text.split("\n").map((l) => l.trim()).find(Boolean) ?? "agy session";
+  return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1)}…` : line;
+}
+
+/** Fallback: the first message is quoted in OpenCode's title prompt as <message>…</message>. */
+function fromTitlePrompt(messages: any[]): string {
+  const text = messages.filter((m) => m.role === "user").map(textOf).join("\n");
+  return /<message>\s*([\s\S]*?)\s*<\/message>/.exec(text)?.[1] ?? "";
+}
+
+function textOf(m: any): string {
+  if (typeof m.content === "string") return m.content;
+  return (m.content ?? []).filter((p: any) => p.type === "text").map((p: any) => p.text).join("\n");
+}

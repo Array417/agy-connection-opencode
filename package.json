@@ -1,0 +1,26 @@
+{
+  "name": "opencode-antigravity-acp",
+  "version": "0.1.0",
+  "description": "OpenCode provider that runs the official Antigravity CLI (agy acp) with OpenCode tools via MCP",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "test": "node test/unit.mjs && node test/fake.mjs",
+    "test:live": "node test/smoke.mjs && node test/features.mjs && node test/live-compact.mjs"
+  },
+  "type": "module",
+  "dependencies": {
+    "@ai-sdk/provider": "^3.0.19",
+    "@opencode/plugin": "^2.5.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  },
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./server": "./dist/plugin.js"
+  },
+  "license": "MIT"
+}

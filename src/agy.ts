@@ -1,0 +1,473 @@
+// Owns the long-running `agy acp` process, the unix socket the MCP shim talks
+// to, and one persistent ACP session per OpenCode session, directory and model.
+import { spawn, type ChildProcess } from "node:child_process";
+import { createServer, type Server } from "node:net";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { createHash, randomBytes } from "node:crypto";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { JsonRpcPeer } from "./jsonrpc.js";
+
+export const MCP_SERVER_NAME = "opencode";
+/** Relative to ~/.gemini; agy rejects absolute paths here. */
+export const DEFAULT_APP_DATA_DIR = "antigravity-opencode-bridge";
+
+export type TurnEvent =
+  | { type: "text"; delta: string }
+  | { type: "reasoning"; delta: string }
+  | { type: "tool-call"; id: string; name: string; input: unknown }
+  | { type: "end"; stopReason: string; usage?: any }
+  | { type: "error"; error: unknown };
+
+/** Async queue of events for the turn that is currently running in a session. */
+export class EventQueue {
+  private items: TurnEvent[] = [];
+  private waiter?: (e: TurnEvent) => void;
+  push(e: TurnEvent) {
+    if (this.waiter) { const w = this.waiter; this.waiter = undefined; w(e); }
+    else this.items.push(e);
+  }
+  /** Put an event back at the front (it was read too early). */
+  unshift(e: TurnEvent) {
+    if (this.waiter) { const w = this.waiter; this.waiter = undefined; w(e); }
+    else this.items.unshift(e);
+  }
+  next(): Promise<TurnEvent> {
+    const e = this.items.shift();
+    return e ? Promise.resolve(e) : new Promise((r) => (this.waiter = r));
+  }
+  /** Non-blocking: next event if one arrives within ms, else undefined. */
+  async nextWithin(ms: number): Promise<TurnEvent | undefined> {
+    const e = this.items.shift();
+    if (e) return e;
+    return new Promise((resolve) => {
+      const t = setTimeout(() => { this.waiter = undefined; resolve(undefined); }, ms);
+      this.waiter = (ev) => { clearTimeout(t); resolve(ev); };
+    });
+  }
+}
+
+interface Registration {
+  serverName: string;
+  socketToken: string;
+}
+
+export interface Session extends Registration {
+  key: string;
+  acpId: string;
+  toolNames: Set<string>;
+  cwd: string;
+  modelKey: string;
+  /** Hash of the tools + system prompt the ACP session was configured with. */
+  sig: string;
+  /** Local user-message hashes for detecting edits, including turns skipped by agy. */
+  seen: string[];
+  /** Present while an ACP prompt is running. */
+  events?: EventQueue;
+  /** MCP calls handed to OpenCode, waiting for tool results. */
+  held: Map<string, { name: string; resolve: (r: unknown) => void }>;
+  idleTimer?: NodeJS.Timeout;
+  /** Armed by cancel(): kills agy if the turn hasn't ended by then. */
+  cancelTimer?: NodeJS.Timeout;
+  /** Set by cancel() so a pending compaction doesn't go on to send the prompt. */
+  cancelled?: boolean;
+  /** agy's last reported context occupancy (usage_update.used) after a normal turn. */
+  contextUsed?: number;
+  /** True while our own /compact turn runs; its updates are not shown or counted. */
+  compacting?: boolean;
+}
+
+/** What OpenCode wants the session to look like for this turn. */
+export interface SessionConfig {
+  tools: { name: string }[];
+  system: string;
+  cwd: string;
+  sig: string;
+}
+
+export interface AgyOptions {
+  agyPath?: string;
+  /** Node binary used to run the MCP shim (default: `node` on PATH). */
+  nodePath?: string;
+  agent?: string;
+  cwd?: string;
+  /**
+   * agy's data directory, relative to ~/.gemini (default "antigravity-opencode-bridge").
+   * Keeps the bridge's conversations, artifacts and any memory/knowledge agy keeps
+   * apart from your own agy use, in both directions. Sign-in is shared (keyring).
+   * `false` uses agy's default directory (~/.gemini/antigravity-cli).
+   */
+  appDataDir?: string | false;
+  /** Close an ACP session after this long without a turn (default 5 min). It is resumed on next use. */
+  idleMs?: number;
+  /** JSON file mapping OpenCode session ids to agy session ids, so sessions survive restarts. */
+  stateFile?: string;
+  /**
+   * Run agy's own /compact before a turn when its last reported context
+   * occupancy is at least this many tokens (default 400_000; agy compacts on its
+   * own near 512K). 0 turns it off.
+   */
+  compactAt?: number;
+  /** After a cancel, stop the agy process if the turn hasn't ended within this many ms (default 10_000). */
+  cancelGraceMs?: number;
+  log?: (m: string) => void;
+}
+
+type Store = Record<string, { acpId: string; cwd: string; at: number; seen?: string[]; contextUsed?: number }>;
+
+const DEFAULT_COMPACT_AT = 400_000;
+const DEFAULT_CANCEL_GRACE_MS = 10_000;
+const COMPACT_PROMPT = [{ type: "text", text: "/compact" }];
+
+/** Processes to stop when this (OpenCode's) process exits. */
+const liveGroups = new Set<number>();
+let exitHookInstalled = false;
+function killGroup(pid: number, signal: NodeJS.Signals) {
+  try { process.kill(-pid, signal); } catch { try { process.kill(pid, signal); } catch { /* gone */ } }
+}
+
+const here = dirname(fileURLToPath(import.meta.url));
+let callSeq = 0;
+
+export class AgyHost {
+  private proc?: ChildProcess;
+  private acp?: JsonRpcPeer;
+  private ready?: Promise<void>;
+  private server?: Server;
+  private socketPath = "";
+  private dir = mkdtempSync(join(tmpdir(), "agy-opencode-"));
+  readonly sessions = new Map<string, Session>();
+  private byAcpId = new Map<string, Session>();
+
+  constructor(private opts: AgyOptions) {}
+
+  readonly id = Math.random().toString(36).slice(2, 6);
+  log(m: string) { this.opts.log?.(m); }
+
+  start(): Promise<void> {
+    this.ready ??= this.boot().catch((e) => { this.ready = undefined; throw e; });
+    return this.ready;
+  }
+
+  private async boot() {
+    if (!this.server) {
+      this.socketPath = join(this.dir, "bridge.sock");
+      this.server = createServer((sock) => {
+        const peer = new JsonRpcPeer(sock, sock, (m) => this.log(`[shim] ${m}`));
+        peer.onRequest("call", (p) => this.onMcpCall(p));
+      });
+      await new Promise<void>((r) => this.server!.listen(this.socketPath, r));
+    }
+
+    const args = ["acp", "--process-per-session", "--disable-telemetry"];
+    const dataDir = this.opts.appDataDir ?? DEFAULT_APP_DATA_DIR;
+    if (dataDir) args.push("--app-data-dir", dataDir);
+    if (this.opts.agent) args.push("--agent", this.opts.agent);
+    // Own process group, so agy and the helpers it starts can be stopped together.
+    const proc = spawn(this.opts.agyPath ?? "agy", args, { stdio: ["pipe", "pipe", "pipe"], detached: true });
+    this.proc = proc;
+    if (proc.pid) liveGroups.add(proc.pid);
+    if (!exitHookInstalled) {
+      exitHookInstalled = true;
+      process.once("exit", () => { for (const pid of liveGroups) killGroup(pid, "SIGKILL"); });
+    }
+    proc.stderr!.on("data", (d) => this.log(`[agy] ${String(d).trimEnd()}`));
+    proc.on("exit", (code, signal) => {
+      if (proc.pid) liveGroups.delete(proc.pid);
+      this.processGone(proc, `agy acp exited (${code ?? signal})`);
+    });
+    this.acp = new JsonRpcPeer(proc.stdout!, proc.stdin!, (m) => this.log(m));
+    // stdout closes before "exit" fires: forget the process right away so the
+    // next turn starts a new one instead of writing to a dead connection.
+    this.acp.onClose = () => this.processGone(proc, "agy acp connection closed");
+    this.acp.onNotification("session/update", (p) => this.onUpdate(p));
+    this.acp.onRequest("session/request_permission", (p) => this.onPermission(p));
+
+    const init = await this.acp.request("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    });
+    if (init?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append !== true) {
+      this.stopProcess();
+      throw new Error("antigravity: agy acp does not advertise systemPrompt.append support");
+    }
+  }
+
+  /**
+   * Returns the live session for an OpenCode session, making sure it uses
+   * `cfg`'s tools and system prompt. Order of preference:
+   *  - live session with the same config: reuse;
+   *  - live session with another config (agent switch): close + resume with new config;
+   *  - known from the state file (restart / idle close): resume;
+   *  - otherwise: new session.
+   * Resume never replays history; agy keeps its own transcript.
+   * `forceNew` (history diverged, e.g. undo) skips reuse/resume.
+   * A new session starts with `seen = []`.
+   */
+  async ensureSession(key: string, cfg: SessionConfig, forceNew = false): Promise<Session> {
+    await this.start();
+    const live = this.sessions.get(key);
+    if (live && live.sig === cfg.sig && !forceNew) return live;
+
+    const stored = this.readStore()[key];
+    const known = live ? { acpId: live.acpId, seen: live.seen, contextUsed: live.contextUsed } : stored;
+    if (live) await this.close(live, forceNew ? "history diverged" : "config changed");
+    // Give each registration its own name rather than trusting agy's collision suffixes.
+    const registration = {
+      serverName: `${MCP_SERVER_NAME}_${randomBytes(10).toString("hex")}`,
+      socketToken: randomBytes(32).toString("hex"),
+    };
+    const params = this.sessionParams(key, cfg, registration);
+    if (known && !forceNew) {
+      try {
+        await this.acp!.request("session/resume", { sessionId: known.acpId, ...params });
+        this.log(`session ${key} resumed acp ${known.acpId}`);
+        // agy keeps its context across resume, so the last known occupancy still holds.
+        return this.track(key, known.acpId, cfg, registration, known.seen ?? [], known.contextUsed);
+      } catch (e: any) {
+        this.log(`resume ${known.acpId} failed (${e?.message}); starting new session`);
+      }
+    }
+    const res = await this.acp!.request("session/new", params);
+    this.log(`session ${key} -> new acp ${res.sessionId} (cwd ${cfg.cwd})`);
+    return this.track(key, res.sessionId, cfg, registration, []);
+  }
+
+  /** Persist local history hashes for resume. */
+  setSeen(s: Session, seen: string[]) {
+    s.seen = seen;
+    const store = this.readStore();
+    store[s.key] = { acpId: s.acpId, cwd: s.cwd, at: Date.now(), seen, contextUsed: s.contextUsed };
+    this.writeStore(store);
+  }
+
+  private sessionParams(key: string, cfg: SessionConfig, { serverName, socketToken }: Registration) {
+    const toolsFile = join(this.dir, `tools-${createHash("sha1").update(key).digest("hex").slice(0, 8)}-${cfg.sig}.json`);
+    writeFileSync(toolsFile, JSON.stringify(cfg.tools));
+    return {
+      cwd: cfg.cwd,
+      mcpServers: [{
+        name: serverName,
+        // Not process.execPath: inside OpenCode that is the opencode binary.
+        command: this.opts.nodePath ?? "node",
+        args: [join(here, "mcp-shim.js")],
+        env: [
+          { name: "AGY_BRIDGE_SOCKET", value: this.socketPath },
+          { name: "AGY_BRIDGE_TOOLS", value: toolsFile },
+          { name: "AGY_BRIDGE_SESSION", value: key },
+          { name: "AGY_BRIDGE_TOKEN", value: socketToken },
+        ],
+      }],
+      _meta: { antigravity: { systemPrompt: { append: `${cfg.system}\n\nOpenCode MCP server for this session: ${serverName}` } } },
+    };
+  }
+
+  private track(key: string, acpId: string, cfg: SessionConfig, registration: Registration, seen: string[], contextUsed?: number): Session {
+    const toolNames = new Set(cfg.tools.map(t => t.name));
+    const s: Session = { key, acpId, ...registration, toolNames, cwd: cfg.cwd, modelKey: "", sig: cfg.sig, seen, held: new Map(), contextUsed };
+    this.sessions.set(key, s);
+    this.byAcpId.set(acpId, s);
+    this.setSeen(s, seen);
+    return s;
+  }
+
+  /** Closes the ACP session (frees agy + the MCP shim). It stays resumable. */
+  async close(s: Session, why: string) {
+    clearTimeout(s.idleTimer);
+    if (s.events) this.cancel(s);
+    this.sessions.delete(s.key);
+    this.byAcpId.delete(s.acpId);
+    this.log(`close acp ${s.acpId} (${why})`);
+    await this.acp?.request("session/close", { sessionId: s.acpId }).catch((e) => this.log(`close failed: ${e?.message}`));
+  }
+
+  /** Called when a turn ends or hands tools to OpenCode; (re)arms the idle timer. */
+  touch(s: Session) {
+    clearTimeout(s.idleTimer);
+    const ms = this.opts.idleMs ?? 5 * 60_000;
+    s.idleTimer = setTimeout(() => {
+      // Don't close while OpenCode is running our tools or a turn is streaming.
+      if (s.held.size > 0 || s.events) return this.touch(s);
+      void this.close(s, "idle");
+    }, ms);
+    s.idleTimer.unref();
+  }
+
+  private readStore(): Store {
+    try { return JSON.parse(readFileSync(this.stateFile, "utf8")); } catch { return {}; }
+  }
+
+  private writeStore(store: Store) {
+    // Keep the newest 500 mappings.
+    const entries = Object.entries(store).sort((a, b) => b[1].at - a[1].at).slice(0, 500);
+    mkdirSync(dirname(this.stateFile), { recursive: true });
+    writeFileSync(this.stateFile, JSON.stringify(Object.fromEntries(entries), null, 1));
+  }
+
+  private get stateFile() {
+    return this.opts.stateFile ?? join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "opencode-antigravity-acp", "sessions.json");
+  }
+
+  async setModel(s: Session, model: string, thought?: string) {
+    const key = `${model}/${thought ?? ""}`;
+    if (s.modelKey === key) return;
+    await this.acp!.request("session/set_config_option", { sessionId: s.acpId, configId: "model", value: model });
+    if (thought) {
+      // Models without effort levels (e.g. the orchestrators) reject this; run at agy's default.
+      await this.acp!.request("session/set_config_option", { sessionId: s.acpId, configId: "thought_level", value: thought })
+        .catch((e) => this.log(`thought_level ${thought} not applied for ${model}: ${e?.message}`));
+    }
+    this.log(`session ${s.key}: model ${model}, effort ${thought ?? "(agy default)"}`);
+    s.modelKey = key;
+  }
+
+  /**
+   * Starts an ACP prompt; events stream into the returned queue until an "end"
+   * or "error" event. Runs agy's /compact first when the session is over
+   * `compactAt` (shown as a short reasoning block).
+   */
+  prompt(s: Session, blocks: unknown[]) {
+    clearTimeout(s.idleTimer);
+    clearTimeout(s.cancelTimer);
+    s.cancelled = false;
+    const q = new EventQueue();
+    s.events = q;
+    const done = () => { if (s.events === q) s.events = undefined; clearTimeout(s.cancelTimer); };
+    (async () => {
+      await this.compactIfNeeded(s, q);
+      if (s.cancelled) return { stopReason: "cancelled" };
+      return this.acp!.request("session/prompt", { sessionId: s.acpId, prompt: blocks });
+    })()
+      .then((r) => { done(); q.push({ type: "end", stopReason: r?.stopReason ?? "end_turn", usage: r?.usage }); })
+      .catch((error) => { done(); q.push({ type: "error", error }); });
+    return q;
+  }
+
+  private async compactIfNeeded(s: Session, q: EventQueue) {
+    const at = this.opts.compactAt ?? DEFAULT_COMPACT_AT;
+    const before = s.contextUsed;
+    if (!at || before === undefined || before < at) return;
+    const k = (n: number) => `${Math.round(n / 1000)}k`;
+    q.push({ type: "reasoning", delta: `Compacting agy's context: ${k(before)} tokens ≥ compactAt ${k(at)}…` });
+    const started = Date.now();
+    s.compacting = true;
+    try {
+      const r = await this.acp!.request("session/prompt", { sessionId: s.acpId, prompt: COMPACT_PROMPT });
+      const ok = r?.stopReason === "end_turn";
+      if (ok) this.setContextUsed(s, undefined); // unknown until the next normal turn reports it
+      this.log(`session ${s.key}: compaction at ${before} tokens -> ${r?.stopReason} in ${Date.now() - started}ms`);
+      q.push({ type: "reasoning", delta: ok ? ` done in ${((Date.now() - started) / 1000).toFixed(1)}s.` : ` did not complete (${r?.stopReason}); continuing.` });
+    } catch (e: any) {
+      this.log(`session ${s.key}: compaction failed: ${e?.message}`);
+      q.push({ type: "reasoning", delta: ` failed (${e?.message}); continuing.` });
+    } finally {
+      s.compacting = false;
+    }
+  }
+
+  /**
+   * Cancels the running turn. If agy hasn't ended it within cancelGraceMs, the
+   * agy process is stopped; sessions are resumed by the next process.
+   */
+  cancel(s: Session) {
+    for (const h of s.held.values()) h.resolve({ content: [{ type: "text", text: "Cancelled by user." }], isError: true });
+    s.held.clear();
+    s.cancelled = true;
+    this.acp?.notify("session/cancel", { sessionId: s.acpId });
+    const q = s.events;
+    if (!q || s.cancelTimer) return;
+    s.cancelTimer = setTimeout(() => {
+      s.cancelTimer = undefined;
+      if (s.events !== q) return; // the turn ended
+      this.log(`session ${s.key}: turn did not stop ${this.opts.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS}ms after cancel; stopping agy`);
+      this.stopProcess();
+    }, this.opts.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS);
+    s.cancelTimer.unref();
+  }
+
+  /** Forget a dead agy process (once). Sessions stay in the state file and are resumed by the next one. */
+  private processGone(proc: ChildProcess, why: string) {
+    if (this.proc !== proc) return;
+    this.log(why);
+    for (const s of this.sessions.values()) {
+      clearTimeout(s.cancelTimer);
+      clearTimeout(s.idleTimer);
+      for (const h of s.held.values()) h.resolve({ content: [{ type: "text", text: why }], isError: true });
+      s.events?.push({ type: "error", error: new Error(why) });
+    }
+    this.sessions.clear(); this.byAcpId.clear();
+    this.proc = undefined;
+    this.acp = undefined;
+    this.ready = undefined;
+  }
+
+  /** SIGTERM agy's process group, SIGKILL if it is still there 3s later. */
+  private stopProcess() {
+    const proc = this.proc;
+    if (!proc?.pid) return;
+    const pid = proc.pid;
+    killGroup(pid, "SIGTERM");
+    setTimeout(() => { if (proc.exitCode === null && proc.signalCode === null) killGroup(pid, "SIGKILL"); }, 3000).unref();
+  }
+
+  /** Stops agy and the MCP socket (plugin unload). The host can start again later. */
+  async shutdown() {
+    const proc = this.proc;
+    for (const s of this.sessions.values()) { clearTimeout(s.idleTimer); clearTimeout(s.cancelTimer); }
+    if (proc?.pid && proc.exitCode === null && proc.signalCode === null) {
+      const exited = new Promise((r) => proc.once("exit", r));
+      proc.stdin?.end();
+      killGroup(proc.pid, "SIGTERM");
+      const timer = setTimeout(() => killGroup(proc.pid!, "SIGKILL"), 3000);
+      await exited;
+      clearTimeout(timer);
+    }
+    await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
+    this.server = undefined;
+  }
+
+  private setContextUsed(s: Session, used: number | undefined) {
+    if (s.contextUsed === used) return;
+    s.contextUsed = used;
+    const store = this.readStore();
+    if (store[s.key]) { store[s.key].contextUsed = used; this.writeStore(store); }
+  }
+
+  private onMcpCall(p: { sessionKey: string; token: string; name: string; arguments: unknown }) {
+    const s = this.sessions.get(p.sessionKey);
+    if (!s || s.socketToken !== p.token) throw new Error("unauthorized MCP bridge call");
+    if (!s.events) throw new Error("no active turn for this session");
+    if (s.cancelled || s.compacting || !s.toolNames.has(p.name)) throw new Error("tool unavailable for this turn");
+    const id = `agy_${Date.now().toString(36)}_${callSeq++}`;
+    return new Promise((resolve) => {
+      s.held.set(id, { name: p.name, resolve });
+      s.events!.push({ type: "tool-call", id, name: p.name, input: p.arguments });
+    });
+  }
+
+  private onUpdate(p: any) {
+    const s = this.byAcpId.get(p?.sessionId);
+    const u = p?.update;
+    if (!s || !u) return;
+    if (s.compacting) return; // our own /compact turn: not shown, its usage isn't occupancy
+    if (u.sessionUpdate === "usage_update" && typeof u.used === "number") this.setContextUsed(s, u.used);
+    if (!s.events) return;
+    const text = u.content?.type === "text" ? u.content.text : undefined;
+    if (u.sessionUpdate === "agent_message_chunk" && text) s.events.push({ type: "text", delta: text });
+    else if (u.sessionUpdate === "agent_thought_chunk" && text) s.events.push({ type: "reasoning", delta: text });
+    else if (u.sessionUpdate === "tool_call") this.log(`agy tool_call ${u.name ?? ""} ${u.title ?? ""}`);
+  }
+
+  // Only the bridge routes calls through OpenCode's permission checks.
+  private onPermission(p: any) {
+    const s = this.byAcpId.get(p?.sessionId);
+    const tc = p?.toolCall ?? {};
+    const ours = s?.events && !s.cancelled && !s.compacting &&
+      tc.rawInput?.ServerName === s.serverName && s.toolNames.has(tc.rawInput.ToolName);
+    const want = ours ? "allow_once" : "reject_once";
+    const opt = p?.options?.find((o: any) => o.kind === want);
+    this.log(`permission ${tc.title ?? tc.name}: ${want}`);
+    return opt ? { outcome: { outcome: "selected", optionId: opt.optionId } } : { outcome: { outcome: "cancelled" } };
+  }
+}
