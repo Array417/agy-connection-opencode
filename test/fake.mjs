@@ -1,6 +1,6 @@
 // The provider against test/fixtures/fake-agy.mjs: no agy, no quota.
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -167,7 +167,10 @@ assert.match(r.out, /hello/);
 ok("forced stop after cancel, then resume");
 
 // 10. Shutdown stops the process; the host starts again on demand.
+const bridgeDirs = () => readdirSync(tmpdir()).filter(f => f.startsWith("agy-opencode-")).length;
+const dirsBefore = bridgeDirs();
 await p4.shutdown();
+assert.equal(bridgeDirs(), dirsBefore - 1, "shutdown removes the socket/tools directory");
 r = await turn(p4.languageModel("gemini-4-neon"), { key: "s4", history: h4.slice(0, 2), text: "ping" });
 assert.equal(r.out, "ECHO:ping");
 ok("shutdown and restart");
@@ -195,34 +198,62 @@ assert.match((await turn(main, { ...shared, text: "CONFIG", variant: "high" })).
 assert.equal((await turn(main, { ...shared, text: "RECALL" })).out, "private | RECALL | CONFIG | RECALL | CONFIG");
 ok("isolated workspaces and sessions; native model round trip without checkpoints");
 
-// Keep a tool pending while another model queues. The continuation must bypass the queue.
-const headers = { "x-opencode-session-id": "lease", [KIND_HEADER]: "primary" };
-const input = { role: "user", content: txt("CALL read {}") };
-const pending = await main.doStream({ headers, prompt: [input], tools: [READ] });
-let call;
-for await (const part of pending.stream) if (part.type === "tool-call") call = part;
-assert.ok(call);
+// A running turn holds the session: later turns queue, an aborted waiter leaves, other sessions run.
+const slow = turn(main, { key: "lease", history: [], text: "SLOW" });
+await new Promise(resolve => setTimeout(resolve, 50));
 const waiting = new AbortController();
-const abandoned = turn(other, { key: "lease", history: [input], text: "skip", signal: waiting.signal });
+const abandoned = turn(other, { key: "lease", history: [], text: "skip", signal: waiting.signal });
 await new Promise(resolve => setImmediate(resolve));
 waiting.abort();
 await assert.rejects(abandoned, { name: "AbortError" });
 let finished = false;
-const queued = turn(other, { key: "lease", history: [input], text: "CONFIG" }).then(result => {
+const queued = turn(other, { key: "lease", history: [], text: "CONFIG" }).then(result => {
   finished = true;
   return result;
 });
 assert.equal((await turn(main, { key: "parallel", history: [], text: "ping" })).out, "ECHO:ping");
 assert.equal(finished, false);
-const result = { type: "tool-result", toolCallId: call.toolCallId, toolName: "read", output: { type: "text", value: "done" } };
-const resume = part => main.doStream({ headers, tools: [READ], prompt: [input, { role: "tool", content: [part] }] });
-await assert.rejects(resume({ ...result, toolCallId: "wrong" }), /unexpected tool result/);
-const continuation = await resume(result);
-let answer = "";
-for await (const part of continuation.stream) if (part.type === "text-delta") answer += part.delta;
-assert.equal(answer, "RESULT:done");
+assert.equal((await slow).out, "ECHO:SLOW");
 assert.match((await queued).out, /^fake-orchestrator\//);
-ok("session lease spans tools, allows continuations and independent sessions");
+ok("session lease queues turns, lets aborted waiters leave and runs other sessions");
+
+// Tool results continue the held turn; a new user message cancels calls OpenCode abandoned.
+const headers = { "x-opencode-session-id": "held", [KIND_HEADER]: "primary" };
+const input = { role: "user", content: txt("CALL read {}") };
+const pendingStep = async () => {
+  const { stream } = await main.doStream({ headers, prompt: [input], tools: [READ] });
+  let call;
+  for await (const part of stream) if (part.type === "tool-call") call = part;
+  assert.ok(call);
+  return call;
+};
+const resume = part => main.doStream({ headers, tools: [READ], prompt: [input, { role: "tool", content: [part] }] });
+let call = await pendingStep();
+const result = { type: "tool-result", toolCallId: call.toolCallId, toolName: "read", output: { type: "text", value: "done" } };
+await assert.rejects(resume({ ...result, toolCallId: "wrong" }), /unexpected tool result/);
+let answer = "";
+for await (const part of (await resume(result)).stream) if (part.type === "text-delta") answer += part.delta;
+assert.equal(answer, "RESULT:done");
+call = await pendingStep();
+const next = await Promise.race([
+  turn(other, { key: "held", history: [input], text: "CONFIG" }),
+  new Promise((_, reject) => setTimeout(() => reject(new Error("blocked by abandoned tool call")), 3000)),
+]);
+assert.match(next.out, /^fake-orchestrator\//);
+await assert.rejects(resume({ ...result, toolCallId: call.toolCallId }), /no pending tool calls/);
+assert.ok(logs.some(line => line.includes("abandoned tool calls; cancelling")));
+ok("tool continuation; a new user message cancels abandoned tool calls instead of waiting forever");
+
+// Abort listeners from every step of a turn are removed when the turn ends.
+const steps = new AbortController();
+let added = 0, removed = 0;
+const add = steps.signal.addEventListener.bind(steps.signal), remove = steps.signal.removeEventListener.bind(steps.signal);
+steps.signal.addEventListener = (...args) => { if (args[0] === "abort") added++; return add(...args); };
+steps.signal.removeEventListener = (...args) => { if (args[0] === "abort") removed++; return remove(...args); };
+await turn(main, { key: "listeners", history: [], text: 'CALL read {"filePath":"/y"}', signal: steps.signal });
+assert.equal(added, 1, "one listener per turn and signal");
+assert.equal(removed, 1);
+ok("abort listeners are removed when the turn ends");
 
 const recovery = { key: "recovery", history: [] };
 await turn(main, { ...recovery, text: "remember" });
@@ -250,6 +281,22 @@ const changing = { key: "switch-window", history: [] };
 await turn(main, { ...changing, text: "s".repeat(80) });
 assert.match((await turn(small, { ...changing, text: "RECALL" })).out, /\[compacted\]/);
 ok("compact at 80% of a smaller reported context window");
+
+const files = { key: "files", history: [] };
+const dataText = { type: "file", mediaType: "text/plain", data: new URL("data:text/plain,hello%20world") };
+const dataB64 = { type: "file", mediaType: "text/plain", data: new URL(`data:text/plain;base64,${Buffer.from("plain b64").toString("base64")}`) };
+r = await turn(main, { ...files, content: [dataText, dataB64, { type: "text", text: "RESOURCE" }] });
+assert.equal(r.out, "hello world|plain b64");
+ok("percent-encoded and base64 data: URLs");
+
+const corruptState = join(dir, "corrupt.json");
+writeFileSync(corruptState, "{not json");
+const corrupt = providerWith({ stateFile: corruptState });
+assert.equal((await turn(corrupt.languageModel("gemini-4-neon"), { key: "corrupt", history: [], text: "hi" })).out, "ECHO:hi");
+assert.ok(readdirSync(dir).some(f => f.startsWith("corrupt.json.corrupt-")));
+assert.ok(JSON.parse(readFileSync(corruptState, "utf8")));
+await corrupt.shutdown();
+ok("damaged state file is set aside instead of failing every turn");
 
 process.env.FAKE_BAD_TOKEN = "1";
 const bad = providerWith({ idleMs: 280_000 });

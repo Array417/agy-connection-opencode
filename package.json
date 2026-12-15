@@ -8,7 +8,7 @@
     "test": "node test/unit.mjs && node test/fake.mjs",
     "test:prompt": "node test/prompt-sim.mjs",
     "benchmark": "node test/benchmark.mjs",
-    "test:live": "node test/smoke.mjs && node test/features.mjs && node test/live-compact.mjs"
+    "test:live": "node test/smoke.mjs && node test/features.mjs && node test/live-compact.mjs && node test/live-switch.mjs"
   },
   "type": "module",
   "dependencies": {

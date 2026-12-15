@@ -71,7 +71,7 @@ model can use it. It is never picked automatically:
 ```
 
 Each search starts a throwaway `agy acp --agent opencode-search` outside the project.
-That agent has only `search_web`; the bridge's main agent still has no agy tools,
+That agent has only `search_web` (the bridge's main agent has only `generate_image`),
 and any permission request in the search session is refused. agy's ACP stream does
 not include the raw results, so the search model writes a digest of them with cited
 links. The first result carries that digest; the rest are the cited links. Google's
@@ -147,9 +147,16 @@ keys, so the bridge doesn't rely on them.
 - OpenCode restart, idle close (`idleMs`, default 5 min): resumed the same way.
 - Turns queue per conversation until the ACP prompt finishes, including time
   spent waiting for tools. Tool results continue that turn. Other sessions run independently.
+  A new user message while agy still waits for tool results means OpenCode abandoned
+  those calls (e.g. the tool step failed): the old turn is cancelled, not waited for.
 - A model or effort selection error stops the turn before sending the prompt.
   The next request can retry. History hashes advance only after a successful,
   non-cancelled response. State writes use a private temporary file and atomic rename.
+  A state file that is not valid JSON is moved aside (`sessions.json.corrupt-<time>`)
+  and its sessions start new. Two OpenCode processes sharing one state file can
+  overwrite each other's newest mapping; the affected session then starts new.
+- agy runs with `--disable-telemetry`. Models whose terms require telemetry (the
+  Antigravity terms name Anthropic Fable 5 / 5.1) may refuse to run through the bridge.
 - Providers with matching settings share an `agy acp` front process. It runs in
   its own process group; unloading the plugin (or OpenCode exiting) stops the group.
 - Attachments: images as ACP `image`, text files as embedded `resource`, others as `blob`.

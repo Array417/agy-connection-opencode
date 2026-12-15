@@ -87,6 +87,13 @@ export class AgyLanguageModel implements LanguageModelV3 {
       const cfg = { tools, system: fullSystem, cwd, sig, legacyKey };
 
       const prior = prompt.slice(0, -1).filter((m) => m.role !== "system");
+      // OpenCode sends a user message only after its loop for this session has
+      // stopped, so calls still held here will never get results (e.g. the tool
+      // step failed). Waiting for them would hold the session lease forever.
+      if (s?.events && s.held.size) {
+        this.host.log(`session ${key}: new user message with ${s.held.size} abandoned tool calls; cancelling the previous turn`);
+        this.host.cancel(s);
+      }
       const release = await this.host.acquire(key, options.abortSignal);
       try {
         options.abortSignal?.throwIfAborted();
@@ -112,8 +119,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
 
     const session = s;
     const cancel = () => { if (session.events === events) this.host.cancel(session); };
-    if (options.abortSignal?.aborted) cancel();
-    else options.abortSignal?.addEventListener("abort", cancel, { once: true });
+    this.host.watchAbort(session, events, options.abortSignal);
     return { stream: toStream(events, warnings, cancel, message => this.host.log(`session ${key}: ${message}`)) };
   }
 
@@ -134,6 +140,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
       else if (value.type === "finish") finish = value;
       else if (value.type === "error") throw value.error;
     }
+    if (!finish) throw new Error("antigravity: stream ended without a finish event");
     return { content, finishReason: finish.finishReason, usage: finish.usage, warnings };
   }
 }
@@ -157,7 +164,14 @@ function userBlocks(m: LanguageModelV3CallOptions["prompt"][number] | undefined)
 }
 
 function toBase64(d: Uint8Array | string | URL): string {
-  if (d instanceof URL) return d.href.slice(d.href.indexOf(",") + 1); // data: URL
+  if (d instanceof URL) { // data: URL, base64 or percent-encoded
+    const comma = d.href.indexOf(",");
+    const body = d.href.slice(comma + 1);
+    if (/;base64$/i.test(d.href.slice(0, comma))) return body;
+    let decoded = body;
+    try { decoded = decodeURIComponent(body); } catch { /* keep as is */ }
+    return Buffer.from(decoded, "utf8").toString("base64");
+  }
   if (typeof d === "string") return d; // AI SDK: strings are base64
   return Buffer.from(d).toString("base64");
 }

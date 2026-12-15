@@ -94,6 +94,7 @@ async function prompt(params) {
 
   if (last === "FAIL_PROMPT") throw new Error("prompt rejected");
   if (last === "HANG") return new Promise(() => {});
+  if (last === "SLOW") await new Promise((resolve) => setTimeout(resolve, 300));
   if (last === "/compact") {
     s.transcript = ["[compacted]"];
     save(id, s);
@@ -160,6 +161,7 @@ async function prompt(params) {
     reply = "image done";
   } else if (last === "RECALL") reply = [...s.transcript, ...texts.slice(0, -1)].join(" | "); // incl. a checkpoint sent with this prompt
   else if (last === "SYSTEM") reply = s.system;
+  else if (last === "RESOURCE") reply = params.prompt.filter((b) => b.type === "resource").map((b) => b.resource.text ?? b.resource.blob).join("|");
   else if (last === "CONFIG") reply = `${s.config.model}/${s.config.thought_level}`;
   else reply = `ECHO:${last}${images ? ` [${images} image]` : ""}`;
 

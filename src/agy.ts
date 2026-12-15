@@ -78,6 +78,8 @@ export interface Session extends Registration {
   contextSize?: number;
   /** True while our own /compact turn runs; its updates are not shown or counted. */
   compacting?: boolean;
+  /** Abort listeners of this turn's steps; removed when the turn ends. */
+  aborts?: Map<AbortSignal, () => void>;
 }
 
 /** What OpenCode wants the session to look like for this turn. */
@@ -151,7 +153,8 @@ export class AgyHost {
   private ready?: Promise<void>;
   private server?: Server;
   private socketPath = "";
-  private dir = mkdtempSync(join(tmpdir(), "agy-opencode-"));
+  /** Socket and tool files; created on boot, removed on shutdown. */
+  private dir = "";
   readonly sessions = new Map<string, Session>();
   private byAcpId = new Map<string, Session>();
   private turns = new Map<string, Promise<void>>();
@@ -159,7 +162,6 @@ export class AgyHost {
 
   constructor(private opts: AgyOptions) {}
 
-  readonly id = Math.random().toString(36).slice(2, 6);
   log(m: string) { this.opts.log?.(m); }
 
   /** Hold the slot until ACP finishes, including time spent waiting for OpenCode tools. */
@@ -194,6 +196,7 @@ export class AgyHost {
 
   private async boot() {
     if (!this.server) {
+      this.dir = mkdtempSync(join(tmpdir(), "agy-opencode-"));
       this.socketPath = join(this.dir, "bridge.sock");
       this.server = createServer((sock) => {
         const peer = new JsonRpcPeer(sock, sock, (m) => this.log(`[shim] ${m}`));
@@ -339,10 +342,20 @@ export class AgyHost {
   }
 
   private readStore(): Store {
-    try { return JSON.parse(readFileSync(this.stateFile, "utf8")); } catch (error: any) {
+    let raw: string;
+    try { raw = readFileSync(this.stateFile, "utf8"); } catch (error: any) {
       if (error.code === "ENOENT") return {};
       throw error;
     }
+    try {
+      const store = JSON.parse(raw);
+      if (store && typeof store === "object" && !Array.isArray(store)) return store;
+    } catch { /* set aside below */ }
+    // A damaged file must not fail every turn. Its sessions start new.
+    const aside = `${this.stateFile}.corrupt-${Date.now()}`;
+    renameSync(this.stateFile, aside);
+    this.log(`state file is not a JSON object; moved to ${aside}`);
+    return {};
   }
 
   private writeStore(store: Store) {
@@ -403,6 +416,8 @@ export class AgyHost {
     })()
       .finally(() => {
         s.events = undefined;
+        for (const unwatch of s.aborts?.values() ?? []) unwatch();
+        s.aborts?.clear();
         clearTimeout(s.cancelTimer);
         this.touch(s);
         release();
@@ -410,6 +425,18 @@ export class AgyHost {
       .then(r => q.push({ type: "end", stopReason: r?.stopReason ?? "end_turn", usage: r?.usage }))
       .catch(error => q.push({ type: "error", error }));
     return q;
+  }
+
+  /**
+   * Cancels the turn when the abort signal of any of its steps fires, including
+   * while OpenCode runs a tool between steps. Listeners go away when the turn ends.
+   */
+  watchAbort(s: Session, q: EventQueue, signal?: AbortSignal) {
+    if (!signal || s.events !== q || s.aborts?.has(signal)) return;
+    const cancel = () => { if (s.events === q) this.cancel(s); };
+    if (signal.aborted) return cancel();
+    signal.addEventListener("abort", cancel, { once: true });
+    (s.aborts ??= new Map()).set(signal, () => signal.removeEventListener("abort", cancel));
   }
 
   private async compactIfNeeded(s: Session, q: EventQueue) {
@@ -494,6 +521,8 @@ export class AgyHost {
     }
     await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
     this.server = undefined;
+    if (this.dir) rmSync(this.dir, { recursive: true, force: true });
+    this.dir = "";
   }
 
   private onMcpCall(p: { sessionKey: string; token: string; name: string; arguments: unknown }) {
@@ -538,7 +567,8 @@ export class AgyHost {
    */
   private generatedImage(acpId: string, name: unknown): string | undefined {
     if (typeof name !== "string" || !/^[\w.-]+$/.test(name)) return undefined;
-    const dir = join(homedir(), ".gemini", this.opts.appDataDir || "antigravity-cli", "brain", acpId);
+    const dataDir = this.opts.appDataDir ?? DEFAULT_APP_DATA_DIR;
+    const dir = join(homedir(), ".gemini", dataDir || "antigravity-cli", "brain", acpId);
     try {
       return readdirSync(dir)
         .filter((f) => f.startsWith(`${name}_`) && /\.(png|jpe?g|webp)$/i.test(f))
