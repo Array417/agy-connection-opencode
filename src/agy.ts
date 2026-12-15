@@ -2,7 +2,7 @@
 // to, and one persistent ACP session per OpenCode session and directory.
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:net";
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
 import { join, dirname } from "node:path";
@@ -525,6 +525,26 @@ export class AgyHost {
     if (u.sessionUpdate === "agent_message_chunk" && text) s.events.push({ type: "text", delta: text });
     else if (u.sessionUpdate === "agent_thought_chunk" && text) s.events.push({ type: "reasoning", delta: text });
     else if (u.sessionUpdate === "tool_call") this.log(`agy tool_call ${u.name ?? ""} ${u.title ?? ""}`);
+    if (u.name === "generate_image" && u.sessionUpdate === "tool_call_update" && u.status === "completed") {
+      const image = this.generatedImage(s.acpId, u.rawInput?.ImageName);
+      s.events.push({ type: "reasoning", delta: `\nagy generated an image: ${image ?? "(saved in agy's data folder)"}\n` });
+    }
+  }
+
+  /**
+   * agy saves generated images as brain/<session>/<ImageName>_<ms>.<ext> in its
+   * data directory, and ACP reports no path. Copying it into the project is left
+   * to OpenCode's own tools, so the write goes through OpenCode's permissions.
+   */
+  private generatedImage(acpId: string, name: unknown): string | undefined {
+    if (typeof name !== "string" || !/^[\w.-]+$/.test(name)) return undefined;
+    const dir = join(homedir(), ".gemini", this.opts.appDataDir || "antigravity-cli", "brain", acpId);
+    try {
+      return readdirSync(dir)
+        .filter((f) => f.startsWith(`${name}_`) && /\.(png|jpe?g|webp)$/i.test(f))
+        .map((f) => join(dir, f))
+        .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+    } catch { return undefined; }
   }
 
   // Only the bridge routes calls through OpenCode's permission checks.

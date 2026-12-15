@@ -17,6 +17,9 @@ import type { AgyHost, EventQueue } from "./agy.js";
 import { checkpoint, hashUser, KIND_HEADER, plan, toolSchemaSection, VARIANT_HEADER } from "./history.js";
 
 const SESSION_HEADER = "x-opencode-session-id";
+// agy's own tool (enabled in agents/opencode-bridge.md) replaces OpenCode's
+// same-purpose tool, so the model sees one of each. Other providers keep it.
+const AGY_OWNED_TOOLS = new Set(["generate_image"]);
 // Wait this long after a tool call for agy to issue parallel calls before
 // handing the batch to OpenCode. agy 1.5.30 runs MCP calls one at a time: it
 // starts the next only after the previous result, so a longer wait only adds latency.
@@ -48,7 +51,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
     const last = prompt[prompt.length - 1];
     const system = prompt.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
     const tools = (options.tools ?? [])
-      .filter((t) => t.type === "function")
+      .filter((t) => t.type === "function" && !AGY_OWNED_TOOLS.has(t.name))
       .map((t: any) => ({ name: t.name, description: t.description ?? "", inputSchema: t.inputSchema }));
 
     if (!tools.length) throw new Error("antigravity: primary requests require at least one function tool");

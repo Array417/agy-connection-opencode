@@ -6,9 +6,17 @@ OpenCode's Claude Agent provider runs `claude`:
 - agy's own login; the bridge never reads tokens.
 - One persistent ACP session per OpenCode session and working directory.
   `agy acp --process-per-session` runs each session in its own worker.
-- agy's built-in tools are turned off by the `opencode-bridge` custom agent (`tools: []`).
-  What remains is `call_mcp_tool`, `list_resources`, `read_resource` and `manage_task`
-  (always injected). agy's own system prompt is kept.
+- The `opencode-bridge` custom agent turns off agy's built-in tools except
+  `generate_image`. agy always injects `call_mcp_tool`, `list_resources`,
+  `read_resource` and `manage_task`. agy's own system prompt is kept.
+- `generate_image` runs inside agy and needs no permission. agy saves the image in its
+  data folder (`~/.gemini/<appDataDir>/brain/<session>/`), not in the project, and
+  ACP reports no path; the bridge shows the saved path as reasoning. To put the image
+  in the project, the model copies it with OpenCode's shell tool, so the write goes
+  through OpenCode's permissions. OpenCode's own `generate_image` is not offered to
+  agy models, so they see one image tool; other providers keep it.
+  agy's file tools stay off: in agy 1.5.31 `read_file` read a file outside the
+  workspace without a permission request.
 - OpenCode's tools reach agy through a stdio MCP shim. A tool call is held, returned to
   OpenCode as a normal tool call (OpenCode runs it, with its permissions), and the result
   is released back to agy.

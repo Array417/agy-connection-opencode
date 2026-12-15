@@ -265,6 +265,27 @@ await assert.rejects(turn(unsupported.languageModel("gemini-4-neon"), { key: "un
 delete process.env.FAKE_NO_APPEND;
 ok("unsupported system prompt extension refused");
 
+// generate_image: agy's own tool; the bridge shows where agy saved the image.
+const realHome = process.env.HOME;
+process.env.HOME = join(dir, "home"); // fake agy and the bridge both resolve ~/.gemini from HOME
+const imaging = providerWith({ idleMs: 260_000 });
+const opencodeImage = { type: "function", name: "generate_image", description: "OpenCode image tool", inputSchema: { type: "object", properties: {} } };
+const { stream: imageStream } = await imaging.languageModel("gemini-4-neon").doStream({
+  prompt: [{ role: "user", content: txt("SYSTEM") }], tools: [READ, opencodeImage],
+  headers: { "x-opencode-session-id": "image-tools", [KIND_HEADER]: "primary" },
+});
+let imageSystem = "";
+for await (const p of imageStream) if (p.type === "text-delta") imageSystem += p.delta;
+assert.match(imageSystem, /### read/);
+assert.doesNotMatch(imageSystem, /### generate_image|OpenCode image tool/, "OpenCode's generate_image is hidden from agy");
+r = await turn(imaging.languageModel("gemini-4-neon"), { key: "image", history: [], text: "IMAGE blue_square" });
+process.env.HOME = realHome;
+assert.equal(r.calls, 0, "agy runs generate_image itself, not through OpenCode");
+assert.match(r.reasoning, new RegExp(`agy generated an image: ${join(dir, "home", ".gemini", "antigravity-cli", "brain")}/fake-[^/]+/blue_square_\\d+\\.jpg`));
+assert.equal(r.out, "image done");
+await imaging.shutdown();
+ok("generate_image runs in agy and its saved path is shown");
+
 // Web search provider: a throwaway search_web session, cited links as results.
 const { search } = await import("../dist/search.js");
 const searchOpts = { agyPath: fake, appDataDir: false, resolve: async (url) => url.replace(/^https:\/\/vertexaisearch.*\/AAA$/, "https://example.com/real") };

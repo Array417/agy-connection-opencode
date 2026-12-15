@@ -15,6 +15,7 @@
 // After each normal turn it reports usage_update.used = transcript chars * $FAKE_AGY_SCALE.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -147,6 +148,16 @@ async function prompt(params) {
     reply = await call("confirm", { markers });
   } else if (last.includes("marker") && last.includes("Reply only")) {
     reply = (s.transcript[0] ?? last).match(/Remember the marker ([A-Z-]+)/)?.[1] ?? "unknown";
+  } else if (last.startsWith("IMAGE ")) {
+    // Like agy's generate_image: saved under the data dir's brain/<session>/, no path in ACP.
+    const name = last.slice(6);
+    const rawInput = { ImageName: name, Prompt: "test" };
+    update(id, { sessionUpdate: "tool_call", toolCallId: "g1", name: "generate_image", status: "in_progress", rawInput });
+    const dir = join(homedir(), ".gemini", "antigravity-cli", "brain", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${name}_${Date.now()}.jpg`), "fake image");
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "g1", name: "generate_image", status: "completed", rawInput });
+    reply = "image done";
   } else if (last === "RECALL") reply = [...s.transcript, ...texts.slice(0, -1)].join(" | "); // incl. a checkpoint sent with this prompt
   else if (last === "SYSTEM") reply = s.system;
   else if (last === "CONFIG") reply = `${s.config.model}/${s.config.thought_level}`;
