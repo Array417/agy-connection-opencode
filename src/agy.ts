@@ -248,9 +248,10 @@ export class AgyHost {
     const stored = store[key] ?? store[cfg.legacyKey];
     const known = live ?? stored;
     if (live) await this.close(live, forceNew ? "history diverged" : "config changed");
-    // Give each registration its own name rather than trusting agy's collision suffixes.
+    // One name per session, stable across resume: it is in the system prompt, and
+    // changing it invalidates the provider's prompt cache. The token stays random.
     const registration = {
-      serverName: `${MCP_SERVER_NAME}_${randomBytes(10).toString("hex")}`,
+      serverName: `${MCP_SERVER_NAME}_${createHash("sha256").update(key).digest("hex").slice(0, 20)}`,
       socketToken: randomBytes(32).toString("hex"),
     };
     const params = this.sessionParams(key, cfg, registration);

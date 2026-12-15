@@ -124,6 +124,16 @@ async function prompt(params) {
       if (cancelled.has(id)) return { stopReason: "cancelled" };
       reply = `RESULT:${r.result?.content?.map((c) => c.text).join("") ?? JSON.stringify(r.error)}`;
     }
+  } else if (last.startsWith("Call lookup twice ")) {
+    const call = async (name, args) => {
+      const response = await s.mcp.call("tools/call", { name, arguments: args });
+      return response.result.content[0].text;
+    };
+    // Like agy 1.5.30: MCP calls run one at a time, even when the model batches them.
+    const markers = [await call("lookup", { key: "a" }), await call("lookup", { key: "b" })];
+    reply = await call("confirm", { markers });
+  } else if (last.includes("marker") && last.includes("Reply only")) {
+    reply = (s.transcript[0] ?? last).match(/Remember the marker ([A-Z-]+)/)?.[1] ?? "unknown";
   } else if (last === "RECALL") reply = [...s.transcript, ...texts.slice(0, -1)].join(" | "); // incl. a checkpoint sent with this prompt
   else if (last === "SYSTEM") reply = s.system;
   else if (last === "CONFIG") reply = `${s.config.model}/${s.config.thought_level}`;
@@ -134,7 +144,11 @@ async function prompt(params) {
   update(id, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } });
   say(id, reply);
   update(id, { sessionUpdate: "usage_update", used: s.transcript.join("").length * SCALE, size: s.config.model === "small" ? 100 : 1048576 });
-  return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
+  // Recorded aggregate from a Gemini Neon turn that called an MCP tool.
+  const usage = last.startsWith("CALL ")
+    ? { inputTokens: 4491, outputTokens: 143, cachedReadTokens: 2853, cachedWriteTokens: 0, thoughtTokens: 83, totalTokens: 7487 }
+    : { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
+  return { stopReason: "end_turn", usage };
 }
 
 const handlers = {

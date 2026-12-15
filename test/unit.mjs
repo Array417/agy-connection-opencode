@@ -2,6 +2,23 @@
 import assert from "node:assert/strict";
 import { agySystem, COMPACTION_MARKER, KIND_HEADER, checkpoint, hashUser, plan, transcript } from "../dist/history.js";
 import { createAntigravity } from "../dist/index.js";
+import { toUsage } from "../dist/model.js";
+
+// Standard ACP includes cache reads and writes in input; agy can report both separately.
+const counters = { inputTokens: 100, cachedReadTokens: 30, cachedWriteTokens: 10, outputTokens: 20, thoughtTokens: 5 };
+for (const totalTokens of [120, undefined]) {
+  const usage = toUsage({ ...counters, totalTokens });
+  assert.deepEqual(usage.inputTokens, { total: 100, noCache: 60, cacheRead: 30, cacheWrite: 10 });
+  assert.deepEqual(usage.outputTokens, { total: 20, text: 15, reasoning: 5 });
+}
+assert.deepEqual(toUsage({ ...counters, totalTokens: 160 }).inputTokens,
+  { total: 140, noCache: 100, cacheRead: 30, cacheWrite: 10 });
+assert.equal(toUsage({ inputTokens: 8 }).inputTokens.noCache, undefined);
+assert.equal(toUsage({ outputTokens: 8 }).outputTokens.text, undefined);
+assert.equal(toUsage({ inputTokens: 8, cachedReadTokens: 10 }).inputTokens.noCache, undefined);
+assert.equal(toUsage({ outputTokens: 8, thoughtTokens: 10 }).outputTokens.text, undefined);
+assert.equal(toUsage({ inputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0 }).inputTokens.noCache, 0);
+assert.equal(toUsage({ outputTokens: 8, thoughtTokens: 0 }).outputTokens.text, 8);
 
 const u = (t) => ({ role: "user", content: [{ type: "text", text: t }] });
 const a = (t) => ({ role: "assistant", content: [{ type: "text", text: t }] });

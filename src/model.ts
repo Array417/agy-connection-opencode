@@ -18,7 +18,8 @@ import { checkpoint, hashUser, KIND_HEADER, plan, toolSchemaSection, VARIANT_HEA
 
 const SESSION_HEADER = "x-opencode-session-id";
 // Wait this long after a tool call for agy to issue parallel calls before
-// handing the batch to OpenCode.
+// handing the batch to OpenCode. agy 1.5.30 runs MCP calls one at a time: it
+// starts the next only after the previous result, so a longer wait only adds latency.
 const TOOL_BATCH_MS = 150;
 
 export class AgyLanguageModel implements LanguageModelV3 {
@@ -110,7 +111,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
     const cancel = () => { if (session.events === events) this.host.cancel(session); };
     if (options.abortSignal?.aborted) cancel();
     else options.abortSignal?.addEventListener("abort", cancel, { once: true });
-    return { stream: toStream(events, warnings, cancel) };
+    return { stream: toStream(events, warnings, cancel, message => this.host.log(`session ${key}: ${message}`)) };
   }
 
   async doGenerate(options: LanguageModelV3CallOptions) {
@@ -172,15 +173,36 @@ function toMcpResult(o: LanguageModelV3ToolResultOutput) {
   }
 }
 
-function toUsage(u: any): LanguageModelV3Usage {
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+export function toUsage(u: any): LanguageModelV3Usage {
+  const input = tokenCount(u?.inputTokens);
+  const output = tokenCount(u?.outputTokens);
+  const total = tokenCount(u?.totalTokens);
+  const cacheRead = tokenCount(u?.cachedReadTokens);
+  const cacheWrite = tokenCount(u?.cachedWriteTokens);
+  const cached = (cacheRead ?? 0) + (cacheWrite ?? 0);
+  const reasoning = tokenCount(u?.thoughtTokens);
+
+  // ACP includes cache in input. Some agy turns report it separately; only
+  // add it back when the reported total confirms that accounting.
+  let inclusive = input;
+  if (input !== undefined && output !== undefined && total === input + cached + output) {
+    inclusive = total - output;
+  }
+  const noCache = inclusive !== undefined && inclusive >= cached &&
+    (cacheRead !== undefined || cacheWrite !== undefined) ? inclusive - cached : undefined;
+  const text = output !== undefined && reasoning !== undefined && reasoning <= output ? output - reasoning : undefined;
   return {
-    inputTokens: { total: u?.inputTokens, noCache: undefined, cacheRead: u?.cachedReadTokens, cacheWrite: u?.cachedWriteTokens },
-    outputTokens: { total: u?.outputTokens, text: undefined, reasoning: u?.thoughtTokens },
+    inputTokens: { total: inclusive, noCache, cacheRead, cacheWrite },
+    outputTokens: { total: output, text, reasoning },
     raw: u,
   };
 }
 
-function toStream(events: EventQueue, warnings: SharedV3Warning[], cancel: () => void) {
+function toStream(events: EventQueue, warnings: SharedV3Warning[], cancel: () => void, log: (message: string) => void) {
   let n = 0;
   return new ReadableStream<LanguageModelV3StreamPart>({
     cancel,
@@ -203,7 +225,12 @@ function toStream(events: EventQueue, warnings: SharedV3Warning[], cancel: () =>
         if (e.type === "end") {
           close();
           const unified = e.stopReason === "max_tokens" ? "length" : e.stopReason === "refusal" ? "content-filter" : e.stopReason === "cancelled" ? "other" : "stop";
-          c.enqueue({ type: "finish", finishReason: { unified, raw: e.stopReason }, usage: toUsage(e.usage) });
+          const usage = toUsage(e.usage);
+          const { total, cacheRead, noCache } = usage.inputTokens;
+          if (total && cacheRead !== undefined && noCache !== undefined) {
+            log(`cache hit ${((cacheRead / total) * 100).toFixed(2)}% (${cacheRead}/${total} input tokens)`);
+          }
+          c.enqueue({ type: "finish", finishReason: { unified, raw: e.stopReason }, usage });
           c.close();
           return;
         }

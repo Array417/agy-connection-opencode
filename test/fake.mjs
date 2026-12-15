@@ -27,6 +27,7 @@ async function turn(lm, { key, history, system = "SYS-A", text, content, variant
   const prompt = [{ role: "system", content: system }, ...history, { role: "user", content: content ?? txt(text) }];
   const headers = { "x-opencode-session-id": key, [KIND_HEADER]: "primary", ...(variant ? { [VARIANT_HEADER]: variant } : {}) };
   let out = "", reasoning = "", calls = 0, finish, error;
+  const usage = [];
   for (let step = 0; step < 5; step++) {
     const { stream } = await lm.doStream({ prompt, tools: [READ], headers, abortSignal: signal });
     const tcs = [];
@@ -34,7 +35,10 @@ async function turn(lm, { key, history, system = "SYS-A", text, content, variant
       if (p.type === "text-delta") out += p.delta;
       else if (p.type === "reasoning-delta") reasoning += p.delta;
       else if (p.type === "tool-call") tcs.push(p);
-      else if (p.type === "finish") finish = p.finishReason.unified;
+      else if (p.type === "finish") {
+        finish = p.finishReason.unified;
+        usage.push(p.usage);
+      }
       else if (p.type === "error") error = p.error;
     }
     if (finish !== "tool-calls") break;
@@ -43,7 +47,7 @@ async function turn(lm, { key, history, system = "SYS-A", text, content, variant
     prompt.push({ role: "tool", content: tcs.map((c) => ({ type: "tool-result", toolCallId: c.toolCallId, toolName: c.toolName, output: { type: "text", value: `contents of ${JSON.parse(c.input).filePath}` } })) });
   }
   history.push({ role: "user", content: content ?? txt(text) }, { role: "assistant", content: [{ type: "text", text: out }] });
-  return { out, reasoning, calls, finish, error };
+  return { out, reasoning, calls, finish, error, usage };
 }
 
 // 1. Tool round trip through the MCP shim, held call released with OpenCode's result.
@@ -54,6 +58,16 @@ let r = await turn(lm, { key: "s1", history: h1, text: 'CALL read {"filePath":"/
 assert.equal(r.calls, 1);
 assert.match(r.out, /RESULT:contents of \/x/);
 ok("tool round trip");
+assert.equal(r.usage.length, 2);
+const [intermediate, final] = r.usage;
+assert.equal(intermediate.inputTokens.total, undefined);
+assert.equal(intermediate.outputTokens.total, undefined);
+assert.deepEqual(final.inputTokens, { total: 7344, noCache: 4491, cacheRead: 2853, cacheWrite: 0 });
+assert.deepEqual(final.outputTokens, { total: 143, text: 60, reasoning: 83 });
+assert.equal(final.raw.inputTokens, 4491);
+assert.equal(final.inputTokens.total + final.outputTokens.total, 7487);
+assert.equal(logs.filter(line => line.includes("cache hit 38.85% (2853/7344 input tokens)")).length, 1);
+ok("report aggregate usage and cache hit rate once after tool continuation");
 
 const permissionHistory = [];
 for (const request of [
@@ -73,6 +87,7 @@ r = await turn(lm, { key: "s1", history: h1, text: "SYSTEM" });
 assert.match(r.out, /SYS-A/);
 assert.match(r.out, /Tools from the `opencode` MCP server/);
 assert.match(r.out, /### read/);
+const systemBefore = r.out;
 ok("system prompt + tool schemas appended");
 
 // 3. Effort from the variant header.
@@ -93,6 +108,9 @@ assert.match(r.out, /CALL read/);
 assert.ok(!r.out.includes("conversation-checkpoint"));
 assert.ok(logs.some((l) => l.includes("resumed acp")));
 ok("resume a legacy per-model session after restart");
+r = await turn(p2.languageModel("gemini-4-neon"), { key: "s1", history: h1, text: "SYSTEM" });
+assert.equal(r.out, systemBefore);
+ok("resumed system prompt is unchanged, so provider prompt caches stay valid");
 
 // 5. Only missed turns are replayed, without reasoning.
 h1.push({ role: "user", content: txt("my fruit is MANGO") }, { role: "assistant", content: [{ type: "text", text: "noted" }] });

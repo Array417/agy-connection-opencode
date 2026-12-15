@@ -13,7 +13,9 @@ OpenCode's Claude Agent provider runs `claude`:
   OpenCode as a normal tool call (OpenCode runs it, with its permissions), and the result
   is released back to agy.
 - The bridge approves ACP permission requests only for the active turn's exact
-  `opencode_<random>` server and registered tools. Other requests, including
+  `opencode_<session hash>` server and registered tools. The name stays the same
+  across resume because it is in the system prompt; a new name would invalidate
+  the provider's prompt cache. Other requests, including
   read/search requests from other servers, are rejected or cancelled.
   Each registration gets a fresh random socket token passed to the shim via
   its environment. The bridge checks it on every call and never saves it in the session map on disk.
@@ -129,6 +131,17 @@ on with "Cancelled by user." If agy hasn't ended the turn `cancelGraceMs` later 
 new process and resumes every session from the state file. Other sessions' running turns
 end with an error in that case, since the process is shared.
 
+### Token usage
+
+The final step reports agy's turn totals once, including any internal tool steps.
+Input includes cache reads and writes. If `totalTokens` confirms that agy excluded
+cache from `inputTokens`, the bridge adds it back. Output includes reasoning.
+The original counters remain in `usage.raw`.
+
+With `logFile` or `AGY_BRIDGE_LOG` enabled, the bridge logs the share of input
+tokens read from cache, e.g. `cache hit 38.85% (2853/7344 input tokens)`.
+This is a per-turn token ratio, not a quota discount or context occupancy.
+
 ### Proactive compaction
 
 agy reports its context occupancy (`usage_update.used`). The threshold is the lower
@@ -167,6 +180,30 @@ starts a fresh agy session with a checkpoint of the revised history.
 Workers share the configured agy data directory, login and global settings.
 
 ## Test
+
+### Claude Agent benchmark
+
+After `npm run build`, run `npm run benchmark` for the recorded Claude Haiku
+5.5 baseline and a quota-free fake ACP check. The prompts and `result.usage`
+counters come from OpenCode's [text, text-resume and tools recordings](https://github.com/anomalyco/opencode/tree/7f8f9cba1a5c00929079726bc40edfba9a24911e/packages/core/test/plugin/provider/claude-agent/fixtures/recordings).
+
+`npm run benchmark -- --live` uses subscription quota for four turns each on
+Gemini 4 Neon Low and Claude Sonnet 5.5 Low. To run just one, append its model
+ID, e.g. `npm run benchmark -- --live gemini-4-neon:low`.
+
+The first three turns check exact marker recall, including a process restart
+and native resume without history replay. A separate session must look up both
+markers, confirm them and reply with only the final marker. `paired` shows
+whether both lookups reached OpenCode in one step; it is informational, because
+agy 1.5.30 starts an MCP call only after the previous one returns.
+Both fixture tools are registered even for memory turns because this provider
+requires tools. Model, native prompts and cache state differ from the recordings.
+
+`fresh`, `write` and `read` split input; `hit` is read/input. Thinking is
+included in output. `context` is the last reported occupancy, and `ms` includes
+session setup. Fake counts are omitted; recorded counts are individual samples.
+
+### Other tests
 
 - `npm run test:prompt` — after building, compare the unfiltered and filtered
   `systemPrompt.append` for default and custom agents with the installed OpenCode
