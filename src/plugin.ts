@@ -9,7 +9,9 @@
 //                   is not an agent turn) and the selected variant (= effort).
 // It also fills the provider's model list from `agy models`.
 import { Plugin } from "@opencode/plugin";
+import { appendFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { search } from "./search.js";
 import { createAntigravity, type AntigravitySettings } from "./provider.js";
 import { join } from "node:path";
 import { FALLBACK, group, isStale, readCache, runAgyModels, toModelInfo, writeCache, type AgyModel } from "./catalog.js";
@@ -23,7 +25,12 @@ export const PROVIDER_PACKAGE = "aisdk:opencode-antigravity-acp";
 export default Plugin.define({
   id: "opencode-antigravity-acp",
   setup: async (ctx) => {
-    const options = (ctx.options ?? {}) as AntigravitySettings & { providerID?: string; name?: string };
+    const options = (ctx.options ?? {}) as AntigravitySettings & {
+      providerID?: string;
+      name?: string;
+      /** agy model for web searches ("gemini-4-neon:low" by default); false removes the search provider. */
+      searchModel?: string | false;
+    };
     const providerID = String(options.providerID ?? DEFAULT_PROVIDER_ID);
     const scope = { providerID };
 
@@ -60,6 +67,22 @@ export default Plugin.define({
       editor.update(providerID, (i) => { i.name = options.name ?? "Antigravity (agy)"; });
     });
 
+    // Google search through agy's own search_web, for any model. Never the
+    // default: select it with `"websearch": { "provider": "antigravity" }`.
+    const websearch = await ctx.websearch.transform((editor) => {
+      if (options.searchModel === false) return;
+      editor.add({
+        id: providerID,
+        name: options.name ?? "Antigravity (agy)",
+        execute: (input, { signal }) => search(input.query, {
+          agyPath: options.agyPath,
+          appDataDir: options.appDataDir,
+          model: options.searchModel || undefined,
+          log: options.log ?? (options.logFile ? (m) => appendFileSync(options.logFile!, `${new Date().toISOString()} ${m}\n`) : undefined),
+        }, signal),
+      });
+    });
+
     const sdk = await ctx.aisdk.hook("sdk", (input) => {
       input.sdk = provider;
     }, scope);
@@ -78,6 +101,7 @@ export default Plugin.define({
     const registrations = [
       catalog,
       integration,
+      websearch,
       sdk,
       language,
       await ctx.session.hook("context", async (event) => {

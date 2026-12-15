@@ -25,7 +25,9 @@ if (cmd === "models") {
   process.exit(0);
 }
 if (cmd !== "acp") { console.error(`fake-agy: unsupported command ${cmd}`); process.exit(2); }
-if (!process.argv.includes("--process-per-session")) process.exit(2);
+// --agent opencode-search: the web search relay (one session, no worker per session).
+const SEARCH = process.argv.includes("opencode-search");
+if (!SEARCH && !process.argv.includes("--process-per-session")) process.exit(2);
 
 const STATE = process.env.FAKE_AGY_STATE ?? "/tmp/fake-agy-state";
 const SCALE = Number(process.env.FAKE_AGY_SCALE ?? 1);
@@ -96,6 +98,17 @@ async function prompt(params) {
     save(id, s);
     say(id, "compacted");
     update(id, { sessionUpdate: "usage_update", used: 10, size: 1048576 });
+    return { stopReason: "end_turn" };
+  }
+
+  if (SEARCH && last !== "HANG") {
+    if (last !== "NO_SEARCH") {
+      update(id, { sessionUpdate: "tool_call", toolCallId: "s1", name: "search_web", kind: "search", status: "in_progress", rawInput: { query: last } });
+      update(id, { sessionUpdate: "tool_call_update", toolCallId: "s1", name: "search_web", kind: "search", status: "completed" });
+    }
+    say(id, `Results for ${last} via ${s.config.model}/${s.config.thought_level} [1][2].\n\nSources:\n`);
+    say(id, `- [1] [example.com](https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA)\n`);
+    say(id, `- [2] [docs.example.org](https://docs.example.org/page)\n- [3] [again](https://docs.example.org/page)\n`);
     return { stopReason: "end_turn" };
   }
 

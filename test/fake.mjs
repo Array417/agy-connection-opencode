@@ -265,5 +265,23 @@ await assert.rejects(turn(unsupported.languageModel("gemini-4-neon"), { key: "un
 delete process.env.FAKE_NO_APPEND;
 ok("unsupported system prompt extension refused");
 
+// Web search provider: a throwaway search_web session, cited links as results.
+const { search } = await import("../dist/search.js");
+const searchOpts = { agyPath: fake, appDataDir: false, resolve: async (url) => url.replace(/^https:\/\/vertexaisearch.*\/AAA$/, "https://example.com/real") };
+const found = await search("bun release", searchOpts);
+assert.deepEqual(found.map((x) => x.url), ["https://example.com/real", "https://docs.example.org/page"]);
+assert.match(found[0].title, /^Summary of all results below, written by agy \(top source: example\.com\)/);
+assert.match(found[0].content, /Results for bun release via gemini-4-neon\/low/);
+assert.match(found[0].content, /\[example\.com\]\(https:\/\/example\.com\/real\)/);
+assert.doesNotMatch(found[0].content, /vertexaisearch/);
+assert.deepEqual(found[1], { url: "https://docs.example.org/page", title: "docs.example.org", time: {} });
+assert.match((await search("q", { ...searchOpts, model: "claude-sonnet-5-5:medium" }))[0].content, /claude-sonnet-5-5\/medium/);
+await assert.rejects(search("NO_SEARCH", searchOpts), /without searching the web/);
+await assert.rejects(search("HANG", { ...searchOpts, timeoutMs: 300 }), /within 0.3 s/);
+const abort = new AbortController();
+setTimeout(() => abort.abort(new Error("user stopped")), 200);
+await assert.rejects(search("HANG", searchOpts, abort.signal), /user stopped/);
+ok("web search: cited sources, resolved redirects, model choice, no-search, timeout and abort");
+
 for (const p of [p1, p2, p3, p4, isolated, bad, unsupported]) await p.shutdown();
 console.log(`fake: ${results} PASS`);

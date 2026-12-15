@@ -126,8 +126,20 @@ const COMPACT_PROMPT = [{ type: "text", text: "/compact" }];
 /** Processes to stop when this (OpenCode's) process exits. */
 const liveGroups = new Set<number>();
 let exitHookInstalled = false;
-function killGroup(pid: number, signal: NodeJS.Signals) {
+export function killGroup(pid: number, signal: NodeJS.Signals) {
   try { process.kill(-pid, signal); } catch { try { process.kill(pid, signal); } catch { /* gone */ } }
+}
+
+/** Starts agy in its own process group, stopped with OpenCode if still running. */
+export function spawnAgy(agyPath: string | undefined, args: string[]): ChildProcess {
+  const proc = spawn(agyPath ?? "agy", args, { stdio: ["pipe", "pipe", "pipe"], detached: true });
+  if (proc.pid) liveGroups.add(proc.pid);
+  if (!exitHookInstalled) {
+    exitHookInstalled = true;
+    process.once("exit", () => { for (const pid of liveGroups) killGroup(pid, "SIGKILL"); });
+  }
+  proc.on("exit", () => { if (proc.pid) liveGroups.delete(proc.pid); });
+  return proc;
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -195,18 +207,10 @@ export class AgyHost {
     if (dataDir) args.push("--app-data-dir", dataDir);
     if (this.opts.agent) args.push("--agent", this.opts.agent);
     // Own process group, so agy and the helpers it starts can be stopped together.
-    const proc = spawn(this.opts.agyPath ?? "agy", args, { stdio: ["pipe", "pipe", "pipe"], detached: true });
+    const proc = spawnAgy(this.opts.agyPath, args);
     this.proc = proc;
-    if (proc.pid) liveGroups.add(proc.pid);
-    if (!exitHookInstalled) {
-      exitHookInstalled = true;
-      process.once("exit", () => { for (const pid of liveGroups) killGroup(pid, "SIGKILL"); });
-    }
     proc.stderr!.on("data", (d) => this.log(`[agy] ${String(d).trimEnd()}`));
-    proc.on("exit", (code, signal) => {
-      if (proc.pid) liveGroups.delete(proc.pid);
-      this.processGone(proc, `agy acp exited (${code ?? signal})`);
-    });
+    proc.on("exit", (code, signal) => this.processGone(proc, `agy acp exited (${code ?? signal})`));
     this.acp = new JsonRpcPeer(proc.stdout!, proc.stdin!, (m) => this.log(m));
     // stdout closes before "exit" fires: forget the process right away so the
     // next turn starts a new one instead of writing to a dead connection.

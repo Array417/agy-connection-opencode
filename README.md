@@ -32,7 +32,7 @@ OpenCode's Claude Agent provider runs `claude`:
 
 ```sh
 npm install && npm run build
-mkdir -p ~/.gemini/config/agents && cp agents/opencode-bridge.md ~/.gemini/config/agents/
+mkdir -p ~/.gemini/config/agents && cp agents/opencode-bridge.md agents/opencode-search.md ~/.gemini/config/agents/
 ```
 
 `~/.config/opencode/opencode.jsonc` — the plugin registers the `antigravity` provider
@@ -49,7 +49,30 @@ itself; no `provider` entry is needed:
 
 Options: `providerID` (default `antigravity`), `name`, `agyPath`, `appDataDir`, `idleMs`,
 `stateFile`, `nodePath`, `logFile`, `compactAt` (default 400000, 0 = off),
-`cancelGraceMs` (default 10000).
+`cancelGraceMs` (default 10000), `searchModel` (default `gemini-4-neon:low`, `false` = no
+search provider).
+
+### Web search
+
+The plugin also adds an OpenCode web search provider that runs agy's Google
+`search_web`, the way OpenCode's Claude Agent offers Claude Code's WebSearch. Any
+model can use it. It is never picked automatically:
+
+```jsonc
+"websearch": { "provider": "antigravity" }
+```
+
+Each search starts a throwaway `agy acp --agent opencode-search` outside the project.
+That agent has only `search_web`; the bridge's main agent still has no agy tools,
+and any permission request in the search session is refused. agy's ACP stream does
+not include the raw results, so the search model writes a digest of them with cited
+links. The first result carries that digest; the rest are the cited links. Google's
+grounding redirects are resolved with one HTTP request each (no redirect followed);
+on failure the redirect URL is kept.
+
+A search is one agy turn on `searchModel` and uses quota: in tests about 7K tokens
+and 20–25 s. It stops after 90 s or when OpenCode cancels the tool call.
+The digest is the search model's wording, so check important facts against the sources.
 
 ### Sign-in and `/connect`
 
@@ -222,7 +245,7 @@ session setup. Fake counts are omitted; recorded counts are individual samples.
   - `test/fake.mjs`: the provider against `test/fixtures/fake-agy.mjs`, a stand-in for
     `agy acp` (ACP server + MCP client): tool round trip, system prompt, effort, resume
     after restart, isolation, socket authentication, divergence, agent switch, proactive compaction, forced stop
-    after cancel, shutdown.
+    after cancel, shutdown, web search.
 - `npm run test:live` — real agy, a little quota: one tool round trip (`smoke.mjs`),
   `features.mjs` (config change, restart, idle resume, image, catch-up, edited history,
   no `read_file`), and `live-compact.mjs` (agy's `/compact` through ACP).
