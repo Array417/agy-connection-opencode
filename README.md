@@ -1,266 +1,146 @@
 # opencode-antigravity-acp
 
-OpenCode provider that runs the official Antigravity CLI (`agy acp`) the same way
-OpenCode's Claude Agent provider runs `claude`:
+這個 OpenCode 供應商外掛透過官方 Antigravity CLI（`agy acp`）執行模型，運作方式與 OpenCode 的 Claude Agent 供應商呼叫 `claude` 相同。
 
-- agy's own login; the bridge never reads tokens.
-- One persistent ACP session per OpenCode session and working directory.
-  `agy acp --process-per-session` runs each session in its own worker.
-- The `opencode-bridge` custom agent turns off agy's built-in tools except
-  `generate_image`. agy always injects `call_mcp_tool`, `list_resources`,
-  `read_resource` and `manage_task`. agy's own system prompt is kept.
-- `generate_image` runs inside agy and needs no permission. agy saves the image in its
-  data folder (`~/.gemini/<appDataDir>/brain/<session>/`), not in the project, and
-  ACP reports no path; the bridge shows the saved path as reasoning. To put the image
-  in the project, the model copies it with OpenCode's shell tool, so the write goes
-  through OpenCode's permissions. OpenCode's own `generate_image` is not offered to
-  agy models, so they see one image tool; other providers keep it.
-  agy's file tools stay off: in agy 1.5.31 `read_file` read a file outside the
-  workspace without a permission request.
-- OpenCode's tools reach agy through a stdio MCP shim. A tool call is held, returned to
-  OpenCode as a normal tool call (OpenCode runs it, with its permissions), and the result
-  is released back to agy.
-- The bridge approves ACP permission requests only for the active turn's exact
-  `opencode_<session hash>` server and registered tools. The name stays the same
-  across resume because it is in the system prompt; a new name would invalidate
-  the provider's prompt cache. Other requests, including
-  read/search requests from other servers, are rejected or cancelled.
-  Each registration gets a fresh random socket token passed to the shim via
-  its environment. The bridge checks it on every call and never saves it in the session map on disk.
-- The plugin keeps agy's native prompt and filters OpenCode's default prompt,
-  `core/date` and `core/environment` in its provider-scoped `context` hook.
-  Custom roles, AGENTS.md, skills, MCP instructions and other sources stay in
-  order. If source metadata is missing or out of sync, instruction text is kept.
-- The remaining instructions, plus the MCP tool schemas (agy would otherwise read them from
-  disk with `read_file`), is added with ACP `_meta.antigravity.systemPrompt.append`.
-  Startup requires `agentCapabilities._meta.antigravity.systemPrompt.append: true`
-  from ACP `initialize` (verified with agy 1.5.30).
+- 使用 agy 自己的登入機制。橋接程式完全交由 agy 管理登入權杖。
+- 每組 OpenCode 會話和工作目錄對應一個持續保存的 ACP 會話。`agy acp --process-per-session` 會為每個會話啟動獨立的工作程序。
+- `opencode-bridge` 自訂代理停用 agy 的內建工具，只保留 `generate_image`。agy 一律會加入 `call_mcp_tool`、`list_resources`、`read_resource` 和 `manage_task`，並沿用自己的系統提示詞。
+- `generate_image` 在 agy 內執行，毋須額外授權。agy 會將圖片存放在自己的資料目錄（`~/.gemini/<appDataDir>/brain/<session>/`）。由於 ACP 沒有回報檔案路徑，橋接程式會在推理區塊顯示儲存位置。要將圖片放入專案，模型會透過 OpenCode 的 shell 工具複製檔案，並由 OpenCode 處理寫入權限。agy 模型只會看到 agy 提供的圖片工具，其他供應商仍可使用 OpenCode 的 `generate_image`。agy 的檔案工具維持停用。曾在 agy 1.5.31 觀察到 `read_file` 可在沒有要求授權的情況下讀取工作區以外的檔案。
+- OpenCode 透過以標準輸入及輸出（stdio）通訊的 MCP 轉接程式向 agy 提供工具。轉接程式會暫停 agy 的工具呼叫，將它以一般工具呼叫交回 OpenCode。OpenCode 依自己的權限設定執行工具，再將結果傳回 agy。
+- 橋接程式只會批准目前回合中，來自指定 `opencode_<session hash>` 伺服器並涉及已登記工具的 ACP 權限請求。這個名稱會寫入系統提示詞，恢復會話時也會沿用，以免令供應商的提示詞快取失效。其餘請求會被拒絕或取消，包括其他伺服器發出的讀取和搜尋請求。每次登記都會產生新的隨機 socket 權杖，透過環境變數傳給轉接程式。橋接程式會核對每次呼叫的權杖，權杖只在執行期間使用。
+- 外掛會保留 agy 原有的系統提示詞，並在只適用於此供應商的 `context` hook 中，濾除 OpenCode 的預設提示詞以及 `core/date` 和 `core/environment`。自訂角色、`AGENTS.md`、技能、MCP 指令及其他來源會按原有次序保留。若來源中繼資料缺失或與內容不符，則會保留指令文字。
+- 外掛透過 ACP 的 `_meta.antigravity.systemPrompt.append` 附加其餘指令與 MCP 工具結構描述（否則 agy 會嘗試使用 `read_file` 從磁碟讀取）。啟動時，ACP `initialize` 回應必須包含 `agentCapabilities._meta.antigravity.systemPrompt.append: true`。此功能已在 agy 1.5.30 驗證。
 
-## Setup
+## 安裝與設定
 
 ```sh
 npm install && npm run build
 mkdir -p ~/.gemini/config/agents && cp agents/opencode-bridge.md agents/opencode-search.md ~/.gemini/config/agents/
 ```
 
-`~/.config/opencode/opencode.jsonc` — the plugin registers the `antigravity` provider
-itself; no `provider` entry is needed:
+在 `~/.config/opencode/opencode.jsonc` 加入以下外掛設定。外掛會自行註冊 `antigravity` 供應商，因此 `provider` 項目可省略。
 
 ```jsonc
 "plugins": [
   {
-    "package": "file:///ABSOLUTE/PATH",   // loads ./server -> dist/plugin.js
-    "options": { "logFile": "/ABSOLUTE/PATH/bridge.log" }   // all optional
+    "package": "file:///ABSOLUTE/PATH",   // 從 ./server 載入 dist/plugin.js
+    "options": { "logFile": "/ABSOLUTE/PATH/bridge.log" }   // 所有選項均可省略
   }
 ]
 ```
 
-Options: `providerID` (default `antigravity`), `name`, `agyPath`, `appDataDir`, `idleMs`,
-`stateFile`, `nodePath`, `logFile`, `compactAt` (default 400000, 0 = off),
-`cancelGraceMs` (default 10000), `searchModel` (default `gemini-4-neon:low`, `false` = no
-search provider).
+可用選項包括 `providerID`（預設為 `antigravity`）、`name`、`agyPath`、`appDataDir`、`idleMs`、`stateFile`、`nodePath`、`logFile`、`compactAt`（預設為 `400000`，設為 `0` 可關閉）、`cancelGraceMs`（預設為 `10000`）及 `searchModel`（預設為 `gemini-4-neon:low`，設為 `false` 可停用搜尋供應商）。
 
-### Web search
+### 網頁搜尋
 
-The plugin also adds an OpenCode web search provider that runs agy's Google
-`search_web`, the way OpenCode's Claude Agent offers Claude Code's WebSearch. Any
-model can use it. It is never picked automatically:
+外掛也會為 OpenCode 加入網頁搜尋供應商，透過 agy 的 Google `search_web` 工具執行搜尋，類似 OpenCode 的 Claude Agent 整合提供的 Claude Code WebSearch。任何模型都可使用，需在設定中明確選用。
 
 ```jsonc
 "websearch": { "provider": "antigravity" }
 ```
 
-Each search starts a throwaway `agy acp --agent opencode-search` outside the project.
-That agent has only `search_web` (the bridge's main agent has only `generate_image`),
-and any permission request in the search session is refused. agy's ACP stream does
-not include the raw results, so the search model writes a digest of them with cited
-links. The first result carries that digest; the rest are the cited links. Google's
-grounding redirects are resolved with one HTTP request each (no redirect followed);
-on failure the redirect URL is kept.
+每次搜尋都會在專案目錄以外啟動一個用完即關閉的 `agy acp --agent opencode-search`。搜尋代理只啟用 `search_web`，橋接程式的主要代理則只啟用 `generate_image`。搜尋會話的所有權限請求都會被拒絕。由於 agy 的 ACP 串流未提供原始搜尋結果，搜尋模型會根據結果撰寫摘要並附上引用連結。第一筆結果是摘要，其餘是引用連結。Google 搜尋引用的重新導向連結會各發送一次 HTTP 請求，只讀取回應中的目標網址。若解析失敗，則保留原有的重新導向網址。
 
-A search is one agy turn on `searchModel` and uses quota: in tests about 7K tokens
-and 20–25 s. It stops after 90 s or when OpenCode cancels the tool call.
-The digest is the search model's wording, so check important facts against the sources.
+每次搜尋會使用 `searchModel` 執行一個 agy 回合，並消耗用量配額。測試中每次約使用 7,000 個 token，耗時 20 至 25 秒。搜尋會在 90 秒後，或在 OpenCode 取消工具呼叫時停止。摘要由搜尋模型撰寫，重要資訊應查閱原始來源核實。
 
-### Sign-in and `/connect`
+### 登入與 `/connect`
 
-Sign in once with `agy login` in a terminal (`agy login --status` checks it). The plugin
-also lists **Antigravity (agy)** in `/connect` with one `external` method, "Antigravity CLI
-login (agy login)", the same way OpenCode's Claude Agent integration works: connecting
-stores no secret, only a reference that this provider uses agy's own login. agy keeps its
-credentials in the system keyring; the bridge never reads them. The provider is enabled
-whether or not you connect.
+在終端機執行一次 `agy login` 即可登入，可用 `agy login --status` 查看登入狀態。與 OpenCode 的 Claude Agent 整合一樣，此外掛也會在 `/connect` 列出 **Antigravity (agy)**，並提供一種 `external` 登入方式，顯示為「Antigravity CLI login (agy login)」。連接時只會記錄此供應商使用 agy 自己的登入機制。agy 將登入憑證存放在系統鑰匙圈，並自行處理憑證的讀取。供應商在連接前後均可使用。
 
-### Models and effort
+### 模型與推理強度
 
-The model list comes from `agy models` (cached in
-`~/.local/state/opencode-antigravity-acp/models.json`, refreshed in the background at most
-once a day; a built-in copy is used until the first run). agy's IDs are grouped into base
-models with the effort as OpenCode variants:
+模型清單來自 `agy models`，快取位於 `~/.local/state/opencode-antigravity-acp/models.json`，在背景最多每日更新一次。首次執行前會使用內建清單。外掛按基礎模型整理 agy 模型 ID，並將推理強度對應到 OpenCode 的模型變體。
 
 | OpenCode | agy |
 | --- | --- |
-| `antigravity/gemini-4-neon#high` | model `gemini-4-neon`, thought level `high` |
-| `antigravity/gemini-4-hydrogen#xhigh` | `gemini-4-hydrogen`, `xhigh` |
-| `antigravity/claude-opus-5-5#medium` | `claude-opus-5-5`, `medium` |
-| `antigravity/gemini-pro-orchestrator` | no variants; agy's own level |
+| `antigravity/gemini-4-neon#high` | 模型 `gemini-4-neon`，推理強度 `high` |
+| `antigravity/gemini-4-hydrogen#xhigh` | `gemini-4-hydrogen`，`xhigh` |
+| `antigravity/claude-opus-5-5#medium` | `claude-opus-5-5`，`medium` |
+| `antigravity/gemini-pro-orchestrator` | 無模型變體，使用 agy 自己的推理強度 |
 
-Switch effort with OpenCode's variant picker. Without a variant agy keeps its current level.
-The old `model:effort` form (`gemini-4-neon:high`) still works.
+可透過 OpenCode 的模型變體選單切換推理強度。若未選擇變體，agy 會沿用目前的強度。舊有的 `model:effort` 格式（例如 `gemini-4-neon:high`）仍然適用。
 
-After rebuilding, restart the OpenCode background service (it caches the provider module),
-or test with `opencode run --standalone -m antigravity/gemini-4-neon#high "..."`.
+重新建置後，請重啟 OpenCode 背景服務，因為服務會快取供應商模組。也可用 `opencode run --standalone -m antigravity/gemini-4-neon#high "..."` 測試。
 
-Use the plugin for OpenCode. Loading `dist/index.js` alone does not install the
-`model.request` hook, so untagged requests will be refused.
+在 OpenCode 中須透過外掛載入此供應商，才能安裝 `model.request` hook。若只載入 `dist/index.js`，未加標記的請求會被拒絕。
 
-Requires `node` on `PATH` (runs the MCP shim).
+請確保 `node` 可從 `PATH` 找到，以便執行 MCP 轉接程式。
 
-## Isolation from your own agy use
+## 與個人 agy 使用環境隔離
 
-`agy acp` runs with `--app-data-dir antigravity-opencode-bridge` (option `appDataDir`,
-relative to `~/.gemini`; `false` = agy's default `antigravity-cli`). The bridge's
-conversations, artifacts (`brain/`), knowledge and other agy state live in
-`~/.gemini/antigravity-opencode-bridge`, so:
+`agy acp` 預設帶上 `--app-data-dir antigravity-opencode-bridge`。`appDataDir` 選項的路徑以 `~/.gemini` 為基準，設為 `false` 時會使用 agy 預設的 `antigravity-cli`。橋接程式的對話、產出檔案（`brain/`）、知識和其他 agy 狀態均存放在 `~/.gemini/antigravity-opencode-bridge`。
 
-- whatever agy remembers from your own use is not loaded into OpenCode sessions;
-- OpenCode sessions never add to what agy remembers for your own use;
-- CLI skills in `~/.gemini/antigravity-cli/skills` are not loaded.
+- OpenCode 會話從橋接程式的資料目錄載入記憶，與個人使用 agy 時的記憶隔離。
+- OpenCode 會話產生的記憶也會存放在橋接程式的資料目錄。
+- `~/.gemini/antigravity-cli/skills` 下的 CLI 技能會在橋接會話中略過。
 
-Sign-in is shared (agy keeps credentials in the system keyring). `~/.gemini/config`
-(global custom agents, rules, MCP config) is still read; the `opencode-bridge` agent
-lives there.
+兩邊共用 agy 登入，憑證由 agy 存放在系統鑰匙圈。兩邊也會讀取 `~/.gemini/config` 下的全域自訂代理、規則和 MCP 設定。`opencode-bridge` 代理也存放在這個目錄。
 
-agy has no documented setting to turn memory off. Its binary has `disableMemory` /
-`disableAutoGenerateMemories`, but as internal protobuf fields, not `settings.json`
-keys, so the bridge doesn't rely on them.
+agy 目前沒有公開記載的記憶停用設定。`disableMemory` 和 `disableAutoGenerateMemories` 是 agy 執行檔內部的 protobuf 欄位。`settings.json` 不支援這兩個設定鍵，因此橋接程式沒有採用它們。
 
-## Session lifecycle
+## 會話生命週期
 
-- `x-opencode-session-id` is required. The plugin also requires a resolved directory.
-  A hash of session ID and directory maps to the agy session in
-  `~/.local/state/opencode-antigravity-acp/sessions.json` (option `stateFile`).
-  On upgrade, the first selected model's previous mapping is used if available.
-  Separate old model transcripts aren't merged.
-- Tools or system prompt changed (e.g. agent switch): `session/close` + `session/resume`
-  with the new MCP server and prompt. Nothing is replayed.
-- OpenCode restart, idle close (`idleMs`, default 5 min): resumed the same way.
-- Turns queue per conversation until the ACP prompt finishes, including time
-  spent waiting for tools. Tool results continue that turn. Other sessions run independently.
-  A new user message while agy still waits for tool results means OpenCode abandoned
-  those calls (e.g. the tool step failed): the old turn is cancelled, not waited for.
-- A model or effort selection error stops the turn before sending the prompt.
-  The next request can retry. History hashes advance only after a successful,
-  non-cancelled response. State writes use a private temporary file and atomic rename.
-  A state file that is not valid JSON is moved aside (`sessions.json.corrupt-<time>`)
-  and its sessions start new. Two OpenCode processes sharing one state file can
-  overwrite each other's newest mapping; the affected session then starts new.
-- agy runs with `--disable-telemetry`. Models whose terms require telemetry (the
-  Antigravity terms name Anthropic Fable 5 / 5.1) may refuse to run through the bridge.
-- Providers with matching settings share an `agy acp` front process. It runs in
-  its own process group; unloading the plugin (or OpenCode exiting) stops the group.
-- Attachments: images as ACP `image`, text files as embedded `resource`, others as `blob`.
+- 外掛需要 `x-opencode-session-id` 和已解析的工作目錄。會話 ID 與目錄合併後的雜湊值會用來查找對應的 agy 會話。對應關係存於 `~/.local/state/opencode-antigravity-acp/sessions.json`，可用 `stateFile` 設定。升級時，若有舊的對應關係，會沿用升級後首個選用模型的對應關係。舊有各模型的對話紀錄會維持獨立。
+- 工具或系統提示詞變更時（例如切換代理），外掛會先執行 `session/close`，再以新的 MCP 伺服器和提示詞執行 `session/resume`。恢復後會直接接續 agy 的原生會話。
+- OpenCode 重啟或會話閒置關閉時，也會以相同方式恢復。`idleMs` 預設為 5 分鐘。
+- 同一對話的回合會依序執行，直到 ACP 提示詞請求完成，等候工具的時間也包括在內。工具結果會用來繼續原來的回合，其他會話可獨立執行。如果 agy 還在等候工具結果時收到新的使用者訊息，代表 OpenCode 已放棄這些呼叫，例如工具步驟失敗。橋接程式會取消舊回合，讓新回合繼續。
+- 若選擇模型或推理強度時出錯，回合會在傳送提示詞前停止，下次請求可重試。只有成功完成且未被取消的回應才會推進歷史紀錄的雜湊值。寫入狀態時會先使用私有暫存檔，再以原子方式重新命名。若狀態檔不是有效的 JSON，會移到 `sessions.json.corrupt-<time>`，相關會話會重新開始。兩個 OpenCode 程序若共用同一個狀態檔，可能互相覆寫最新的對應關係，受影響的會話會重新開始。
+- agy 會以 `--disable-telemetry` 啟動。使用條款要求啟用遙測的模型可能拒絕透過橋接程式執行，Antigravity 條款點名了 Anthropic Fable 5 / 5.1。
+- 設定相同的供應商實例會共用一個 `agy acp` 主程序。該程序有獨立的程序群組，外掛卸載或 OpenCode 結束時會停止整個群組。
+- 圖片以 ACP `image` 傳送，文字檔案以內嵌 `resource` 傳送，其他附件以 `blob` 傳送。
 
-### Cancelling
+### 取消回合
 
-Interrupting a turn sends ACP `session/cancel` and answers any tool call agy is waiting
-on with "Cancelled by user." If agy hasn't ended the turn `cancelGraceMs` later (default
-10 s), the agy process group is stopped (SIGTERM, then SIGKILL). The next turn starts a
-new process and resumes every session from the state file. Other sessions' running turns
-end with an error in that case, since the process is shared.
+中斷回合會傳送 ACP `session/cancel`，並以「Cancelled by user.」回覆 agy 正在等候的所有工具呼叫。如果 agy 在 `cancelGraceMs`（預設 10 秒）後仍未結束回合，橋接程式會向 agy 程序群組先送出 SIGTERM，再送出 SIGKILL。由於其他會話共用該程序，當時正在執行的回合也會以錯誤結束。下一個回合會啟動新程序，並按狀態檔恢復所有會話。
 
-### Token usage
+### Token 用量
 
-The final step reports agy's turn totals once, including any internal tool steps.
-Input includes cache reads and writes. If `totalTokens` confirms that agy excluded
-cache from `inputTokens`, the bridge adds it back. Output includes reasoning.
-The original counters remain in `usage.raw`.
+最後一步會統一回報 agy 的整個回合用量，包括內部工具步驟。輸入用量包含快取讀取和寫入。如果從 `totalTokens` 可確認 agy 的 `inputTokens` 未計入快取用量，橋接程式會補計。輸出用量包含推理，原始計數則保留在 `usage.raw`。
 
-With `logFile` or `AGY_BRIDGE_LOG` enabled, the bridge logs the share of input
-tokens read from cache, e.g. `cache hit 38.85% (2853/7344 input tokens)`.
-This is a per-turn token ratio, not a quota discount or context occupancy.
+設定 `logFile` 或 `AGY_BRIDGE_LOG` 後，橋接程式會記錄每回合從快取讀取的 token 佔該回合輸入 token 的比例，例如 `cache hit 38.85% (2853/7344 input tokens)`。這個比例只反映該回合的快取使用情況，與配額折扣或上下文佔用量無關。
 
-### Proactive compaction
+### 主動壓縮上下文
 
-agy reports its context occupancy (`usage_update.used`). The threshold is the lower
-of `compactAt` (default 400K) and 80% of the reported window (`usage_update.size`).
-When switching models, the bridge uses the target model's previously observed
-window if available, otherwise the last reported session size. At the threshold, the next
-turn first sends agy's own `/compact`, shown as a short reasoning block ("Compacting
-agy's context: 412k tokens ≥ compactAt 400k… done in 11.8s."). agy keeps what it learned;
-the occupancy is unknown until the next normal turn reports it. It can't run inside one
-long turn. `compactAt: 0` turns it off.
+agy 透過 `usage_update.used` 回報上下文佔用量。觸發門檻取 `compactAt`（預設 400,000）和所回報的上下文視窗大小（`usage_update.size`）的 80% 之中的較低值。切換模型時，橋接程式優先使用先前記錄的目標模型視窗大小。若沒有記錄，則使用該會話最後回報的視窗大小。
 
-## Only agent turns reach agy
+達到門檻時，下一回合會先執行 agy 的 `/compact`，並在簡短的推理區塊顯示進度，例如「Compacting agy's context: 412k tokens ≥ compactAt 400k… done in 11.8s.」。agy 會保留已掌握的資訊。壓縮後的佔用量要到下一個正常回合才會回報。壓縮只能在回合之間執行。使用 `compactAt: 0` 即可停用。
 
-The plugin (`dist/plugin.js`) handles OpenCode's auxiliary requests without agy:
+## 只有代理回合會送往 agy
 
-- `title`: the first line of the first user message (max 60 chars).
-- `compaction`: OpenCode records a bounded text transcript with a marker.
-  agy keeps its own context and recognises the marker on the next turn.
-- `retry`: off. A retry would re-send a turn after agy may already have run tools.
-- `model.request`: tags each request with its kind (`x-agy-bridge-kind`).
+OpenCode 的輔助請求由外掛（`dist/plugin.js`）處理。
 
-Streaming and non-streaming requests require `x-agy-bridge-kind: primary`, a
-nonblank `x-opencode-session-id`, and at least one function tool. The kind
-header classifies requests; it does not authenticate the caller.
+- `title` 取首則使用者訊息的第一行，最多 60 個字元。
+- `compaction` 由 OpenCode 記錄帶標記且長度有限的文字對話紀錄。agy 保留自己的上下文，並在下一回合辨識這個標記。
+- `retry` 已停用，以免重新送出可能已執行過工具的回合。
+- `model.request` 會為每個請求加上類型標頭 `x-agy-bridge-kind`。
 
-## History and model switching
+串流與非串流請求都需要 `x-agy-bridge-kind: primary`、非空白的 `x-opencode-session-id`，以及至少一個函式工具。類型標頭僅用於區分請求類型。
 
-All agy models and effort levels share the conversation's worker and native history.
-Model switches use `session/set_config_option` without replaying the conversation.
-After turns with another provider, the bridge sends missed turns as a
-`<conversation-checkpoint>` before the current message.
-This includes user and assistant text, attachment names, tool arguments and results,
-but omits reasoning. Entries are clipped at 4,000 characters; older entries are
-dropped to fit a 24 KB content budget. Editing or undoing an observed user turn
-starts a fresh agy session with a checkpoint of the revised history.
-Workers share the configured agy data directory, login and global settings.
+## 對話歷史與模型切換
 
-## Test
+所有 agy 模型與推理強度都共用同一對話的工作程序和 agy 原生歷史紀錄。切換模型時會使用 `session/set_config_option`，並直接接續現有對話。
 
-### Claude Agent benchmark
+若對話中有回合使用了其他供應商，橋接程式會在目前訊息前，以 `<conversation-checkpoint>` 補送 agy 未收到的回合。補送的內容包括使用者和助理的文字、附件名稱、工具參數及結果，推理內容會省略。每筆最多保留 4,000 個字元。若超出 24 KB 的總容量，會移除較舊的紀錄。若使用者編輯或撤銷橋接程式已處理的回合，外掛會用修訂後的歷史紀錄建立 `<conversation-checkpoint>`，並開啟新的 agy 會話。
 
-After `npm run build`, run `npm run benchmark` for the recorded Claude Haiku
-5.5 baseline and a quota-free fake ACP check. The prompts and `result.usage`
-counters come from OpenCode's [text, text-resume and tools recordings](https://github.com/anomalyco/opencode/tree/7f8f9cba1a5c00929079726bc40edfba9a24911e/packages/core/test/plugin/provider/claude-agent/fixtures/recordings).
+各工作程序共用已設定的 agy 資料目錄、登入和全域設定。
 
-`npm run benchmark -- --live` uses subscription quota for four turns each on
-Gemini 4 Neon Low and Claude Sonnet 5.5 Low. To run just one, append its model
-ID, e.g. `npm run benchmark -- --live gemini-4-neon:low`.
+## 測試
 
-The first three turns check exact marker recall, including a process restart
-and native resume without history replay. A separate session must look up both
-markers, confirm them and reply with only the final marker. `paired` shows
-whether both lookups reached OpenCode in one step; it is informational, because
-agy 1.5.30 starts an MCP call only after the previous one returns.
-Both fixture tools are registered even for memory turns because this provider
-requires tools. Model, native prompts and cache state differ from the recordings.
+### Claude Agent 基準測試
 
-`fresh`, `write` and `read` split input; `hit` is read/input. Thinking is
-included in output. `context` is the last reported occupancy, and `ms` includes
-session setup. Fake counts are omitted; recorded counts are individual samples.
+執行 `npm run build` 後，再執行 `npm run benchmark`，即可查看預先記錄的 Claude Haiku 5.5 基準，並執行免用量配額的模擬 ACP 檢查。提示詞及 `result.usage` 的計數取自 OpenCode 的 [text、text-resume 和 tools 測試紀錄](https://github.com/anomalyco/opencode/tree/7f8f9cba1a5c00929079726bc40edfba9a24911e/packages/core/test/plugin/provider/claude-agent/fixtures/recordings)。
 
-### Other tests
+`npm run benchmark -- --live` 會以 Gemini 4 Neon Low 和 Claude Sonnet 5.5 Low 各執行四個回合，並消耗訂閱配額。若只想測試其中一個模型，可附上模型 ID，例如 `npm run benchmark -- --live gemini-4-neon:low`。
 
-- `npm run test:prompt` — after building, compare the unfiltered and filtered
-  `systemPrompt.append` for default and custom agents with the installed OpenCode
-  CLI and fake agy. Uses synthetic instructions and checks that project rules,
-  custom roles and MCP schemas survive. No model calls. Paths and IDs are normalized.
-  To count the same prompts with Gemini 2.5 Flash and 3.5 Flash, install
-  `google-genai[local-tokenizer-transformers]` in a Python environment and run
-  `TOKENIZER_PYTHON=/path/to/python npm run test:prompt`. The lighter
-  `google-genai[local-tokenizer]` install without Transformers runs 2.5 only.
-  Tokenizer files download on first use. These counts are proxies, not Gemini 4
-  usage, quota savings or a measure of answer quality.
-- `node test/live-switch.mjs` — three real turns using Gemini Neon → Claude Sonnet
-  → Gemini Neon. Checks recall of two random codes without history replay. Uses quota.
-- `npm test` — no agy, no quota:
-  - `test/unit.mjs`: history planning, compaction detection, request refusal, model catalog.
-  - `test/fake.mjs`: the provider against `test/fixtures/fake-agy.mjs`, a stand-in for
-    `agy acp` (ACP server + MCP client): tool round trip, system prompt, effort, resume
-    after restart, isolation, socket authentication, divergence, agent switch, proactive compaction, forced stop
-    after cancel, shutdown, web search.
-- `npm run test:live` — real agy, a little quota: one tool round trip (`smoke.mjs`),
-  `features.mjs` (config change, restart, idle resume, image, catch-up, edited history,
-  no `read_file`), and `live-compact.mjs` (agy's `/compact` through ACP).
+首三個回合會檢查模型能否準確記住標記，包括在重啟程序後，透過 agy 原生機制恢復會話，在沒有重播歷史紀錄的情況下仍能正確回憶。另一個獨立會話須查出兩個標記、確認內容，並只回覆最後的標記。`paired` 顯示兩次查詢是否在同一步送達 OpenCode，僅供參考，因為 agy 1.5.30 會等前一次 MCP 呼叫完成後再發出下一次。此供應商要求提供工具，因此即使是測試記憶的回合，也會登記兩個測試工具。實測使用的模型、原生提示詞及快取狀態均與紀錄不同。
+
+輸入分為 `fresh`（未從快取讀取且未寫入快取）、`write`（快取寫入）和 `read`（快取讀取）。`hit` 是快取讀取量佔輸入的比例。輸出包含推理用量。`context` 是最近一次回報的上下文佔用量，`ms` 的耗時包含會話設定。結果省略模擬用量數字，紀錄中的數字來自個別樣本。
+
+### 其他測試
+
+- `npm run test:prompt` 在建置後執行，使用已安裝的 OpenCode CLI 和模擬 agy，在預設代理和自訂代理下比較過濾前後的 `systemPrompt.append`。測試使用合成指令，確認專案規則、自訂角色和 MCP 工具結構描述均有保留。測試期間無需呼叫模型，路徑和 ID 會統一格式。若要用 Gemini 2.5 Flash 和 3.5 Flash 計算相同提示詞的 token 數，請在 Python 環境安裝 `google-genai[local-tokenizer-transformers]`，再執行 `TOKENIZER_PYTHON=/path/to/python npm run test:prompt`。較精簡的 `google-genai[local-tokenizer]` 不含 Transformers，只支援 2.5 Flash。Tokenizer 檔案會在首次使用時下載。這些數字僅供比較提示詞長度，無法反映 Gemini 4 的實際用量、配額節省或回答品質。
+- `node test/live-switch.mjs` 會依序使用 Gemini Neon → Claude Sonnet → Gemini Neon 執行三個真實回合，確認模型在未重播歷史紀錄時仍能記住兩個隨機代碼。此測試會消耗配額。
+- `npm test` 使用模擬環境，毋須安裝 agy 或消耗配額。
+  - `test/unit.mjs` 測試歷史紀錄處理、壓縮偵測、請求拒絕及模型清單。
+  - `test/fake.mjs` 透過 `test/fixtures/fake-agy.mjs`（模擬 `agy acp` 的 ACP 伺服器和 MCP 用戶端）測試供應商，涵蓋工具呼叫和結果回傳、系統提示詞、推理強度、重啟後恢復會話、隔離、socket 驗證、歷史紀錄分歧、切換代理、主動壓縮、取消後強制停止、關閉程序和網頁搜尋。
+- `npm run test:live` 使用真實的 agy 並消耗少量配額。`smoke.mjs` 測試一次工具呼叫和結果回傳，`features.mjs` 測試設定變更、重啟、閒置後恢復、圖片、補送歷史紀錄、編輯歷史紀錄及 `read_file` 的停用狀態，`live-compact.mjs` 則測試透過 ACP 執行 agy 的 `/compact`。
