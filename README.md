@@ -17,7 +17,11 @@ OpenCode's Claude Agent provider runs `claude`:
   read/search requests from other servers, are rejected or cancelled.
   Each registration gets a fresh random socket token passed to the shim via
   its environment. The bridge checks it on every call and never saves it in the session map on disk.
-- OpenCode's system prompt, plus the MCP tool schemas (agy would otherwise read them from
+- The plugin keeps agy's native prompt and filters OpenCode's default prompt,
+  `core/date` and `core/environment` in its provider-scoped `context` hook.
+  Custom roles, AGENTS.md, skills, MCP instructions and other sources stay in
+  order. If source metadata is missing or out of sync, instruction text is kept.
+- The remaining instructions, plus the MCP tool schemas (agy would otherwise read them from
   disk with `read_file`), is added with ACP `_meta.antigravity.systemPrompt.append`.
   Startup requires `agentCapabilities._meta.antigravity.systemPrompt.append: true`
   from ACP `initialize` (verified with agy 1.5.30).
@@ -164,6 +168,16 @@ Workers share the configured agy data directory, login and global settings.
 
 ## Test
 
+- `npm run test:prompt` — after building, compare the unfiltered and filtered
+  `systemPrompt.append` for default and custom agents with the installed OpenCode
+  CLI and fake agy. Uses synthetic instructions and checks that project rules,
+  custom roles and MCP schemas survive. No model calls. Paths and IDs are normalized.
+  To count the same prompts with Gemini 2.5 Flash and 3.5 Flash, install
+  `google-genai[local-tokenizer-transformers]` in a Python environment and run
+  `TOKENIZER_PYTHON=/path/to/python npm run test:prompt`. The lighter
+  `google-genai[local-tokenizer]` install without Transformers runs 2.5 only.
+  Tokenizer files download on first use. These counts are proxies, not Gemini 4
+  usage, quota savings or a measure of answer quality.
 - `node test/live-switch.mjs` — three real turns using Gemini Neon → Claude Sonnet
   → Gemini Neon. Checks recall of two random codes without history replay. Uses quota.
 - `npm test` — no agy, no quota:

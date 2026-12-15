@@ -1,11 +1,22 @@
 // No agy, no quota: history planning and request refusal.
 import assert from "node:assert/strict";
-import { COMPACTION_MARKER, KIND_HEADER, checkpoint, hashUser, plan, transcript } from "../dist/history.js";
+import { agySystem, COMPACTION_MARKER, KIND_HEADER, checkpoint, hashUser, plan, transcript } from "../dist/history.js";
 import { createAntigravity } from "../dist/index.js";
 
 const u = (t) => ({ role: "user", content: [{ type: "text", text: t }] });
 const a = (t) => ({ role: "assistant", content: [{ type: "text", text: t }] });
 const h = (...ms) => ms.map(hashUser);
+
+const builtin = { type: "text", text: "You are an AI agent running in OpenCode, a coding agent harness. Help the user." };
+const sources = ["core/date", "project/AGENTS.md", "core/environment", "skills", "mcp", "custom/date"].map(key => ({ key, text: `from ${key}` }));
+const instructions = { type: "text", text: sources.map(s => s.text).join("\n\n"), metadata: { experimental: { instructions: sources } } };
+const extra = { type: "text", text: "Extra plugin instructions" };
+const filtered = agySystem([builtin, instructions, extra]);
+assert.deepEqual(filtered.map(p => p.text), ["from project/AGENTS.md\n\nfrom skills\n\nfrom mcp\n\nfrom custom/date", extra.text]);
+assert.deepEqual(filtered[0].metadata.experimental.instructions, [sources[1], ...sources.slice(3)]);
+const edited = { ...instructions, text: "An earlier hook replaced this text." };
+assert.deepEqual(agySystem([builtin, edited], builtin.text), [builtin, edited]);
+assert.deepEqual(agySystem([extra]), [extra]);
 
 // Normal flow.
 assert.deepEqual(plan([u("1"), a("x")], h(u("1"))), { kind: "continue" });

@@ -1,5 +1,6 @@
 // OpenCode V2 plugin that keeps auxiliary requests away from agy. Every hook is
 // scoped to the bridge's provider, so other models are unaffected.
+//  - context:       retain the agent role and project instructions alongside agy's native prompt.
 //  - title:         first line of the first user message; no agy call.
 //  - compaction:    plain-text transcript recorded by OpenCode; no agy call.
 //                   agy keeps its own full context (see COMPACTION_MARKER).
@@ -12,7 +13,7 @@ import { homedir } from "node:os";
 import { createAntigravity, type AntigravitySettings } from "./provider.js";
 import { join } from "node:path";
 import { FALLBACK, group, isStale, readCache, runAgyModels, toModelInfo, writeCache, type AgyModel } from "./catalog.js";
-import { COMPACTION_MARKER, KIND_HEADER, VARIANT_HEADER, transcript } from "./history.js";
+import { agySystem, COMPACTION_MARKER, KIND_HEADER, VARIANT_HEADER, transcript } from "./history.js";
 
 export const DEFAULT_PROVIDER_ID = "antigravity";
 const TITLE_MAX = 60;
@@ -79,6 +80,11 @@ export default Plugin.define({
       integration,
       sdk,
       language,
+      await ctx.session.hook("context", async (event) => {
+        const agent = await ctx.agent.get({ agentID: event.agent }).catch(() => undefined);
+        if (agent) event.system = agySystem(event.system, agent.data.system);
+      }, scope),
+
       await ctx.session.hook("title", async (event) => {
         // event.messages is OpenCode's title prompt, not the conversation.
         const context = (await ctx.session.context({ sessionID: event.sessionID }).catch(() => [])) as any[];
