@@ -13,7 +13,7 @@ import type {
   SharedV3Warning,
 } from "@ai-sdk/provider";
 import { createHash } from "node:crypto";
-import type { AgyHost, EventQueue, Session } from "./agy.js";
+import type { AgyHost, EventQueue } from "./agy.js";
 import { checkpoint, hashUser, KIND_HEADER, plan, toolSchemaSection, VARIANT_HEADER } from "./history.js";
 
 const SESSION_HEADER = "x-opencode-session-id";
@@ -57,44 +57,60 @@ export class AgyLanguageModel implements LanguageModelV3 {
     let s = this.host.sessions.get(key);
 
     let events: EventQueue;
-    if (s?.events && s.held.size > 0 && last?.role === "tool") {
+    if (last?.role === "tool") {
+      if (!s?.events || !s.held.size) throw new Error("antigravity: no pending tool calls");
       // Continuation: hand OpenCode's tool results back to the held MCP calls.
+      const results = new Map<string, ReturnType<typeof toMcpResult>>();
       for (const part of last.content) {
         if (part.type !== "tool-result") continue;
         const h = s.held.get(part.toolCallId);
-        if (!h) continue;
-        s.held.delete(part.toolCallId);
-        h.resolve(toMcpResult(part.output));
+        if (!h || h.name !== part.toolName || results.has(part.toolCallId)) {
+          throw new Error("antigravity: unexpected tool result");
+        }
+        results.set(part.toolCallId, toMcpResult(part.output));
+      }
+      if (!results.size) throw new Error("antigravity: missing tool result");
+      for (const [id, result] of results) {
+        s.held.get(id)!.resolve(result);
+        s.held.delete(id);
       }
       events = s.events;
     } else {
       if (last?.role !== "user") throw new Error("antigravity: expected a user message or pending tool result");
-      if (s?.events) this.host.cancel(s); // previous turn interrupted
       const fullSystem = [system, toolSchemaSection(tools)].filter(Boolean).join("\n\n");
       const sig = createHash("sha1").update(JSON.stringify([fullSystem, tools])).digest("hex").slice(0, 12);
       const legacyKey = createHash("sha256").update(JSON.stringify([sessionID, cwd, this.model])).digest("hex");
       const cfg = { tools, system: fullSystem, cwd, sig, legacyKey };
 
       const prior = prompt.slice(0, -1).filter((m) => m.role !== "system");
-      s = await this.host.ensureSession(key, cfg);
-      const history = plan(prior, s.seen);
-      if (history.kind === "restart") s = await this.host.ensureSession(key, cfg, true);
-      const blocks = userBlocks(last);
-      if (history.kind !== "continue" && history.missed.length) {
-        blocks.unshift({ type: "text", text: checkpoint(history.missed) });
-        this.host.log(`session ${key}: checkpoint with ${history.missed.length} missed messages`);
+      const release = await this.host.acquire(key, options.abortSignal);
+      try {
+        options.abortSignal?.throwIfAborted();
+        s = await this.host.ensureSession(key, cfg);
+        const history = plan(prior, s.seen);
+        if (history.kind === "restart") s = await this.host.ensureSession(key, cfg, true);
+        const blocks = userBlocks(last);
+        if (history.kind !== "continue" && history.missed.length) {
+          blocks.unshift({ type: "text", text: checkpoint(history.missed) });
+          this.host.log(`session ${key}: checkpoint with ${history.missed.length} missed messages`);
+        }
+        const variant = options.headers?.[VARIANT_HEADER];
+        await this.host.setModel(s, this.model, variant && variant !== "default" ? variant : this.thought);
+        options.abortSignal?.throwIfAborted();
+        const seen = [...prior.filter(m => m.role === "user").map(hashUser), hashUser(last)];
+        events = this.host.prompt(s, blocks, seen, release);
+      } catch (error) {
+        if (s) this.host.touch(s);
+        release();
+        throw error;
       }
-      // Effort: OpenCode's variant (model#high), else the legacy "model:high" suffix.
-      // OpenCode sends "default" for models without variants: leave agy's own level.
-      const variant = options.headers?.[VARIANT_HEADER];
-      await this.host.setModel(s, this.model, variant && variant !== "default" ? variant : this.thought);
-      this.host.setSeen(s, [...prior.filter(m => m.role === "user").map(hashUser), hashUser(last)]);
-      events = this.host.prompt(s, blocks);
     }
 
     const session = s;
-    options.abortSignal?.addEventListener("abort", () => this.host.cancel(session), { once: true });
-    return { stream: toStream(events, session, warnings, () => this.host.touch(session)) };
+    const cancel = () => { if (session.events === events) this.host.cancel(session); };
+    if (options.abortSignal?.aborted) cancel();
+    else options.abortSignal?.addEventListener("abort", cancel, { once: true });
+    return { stream: toStream(events, warnings, cancel) };
   }
 
   async doGenerate(options: LanguageModelV3CallOptions) {
@@ -164,9 +180,10 @@ function toUsage(u: any): LanguageModelV3Usage {
   };
 }
 
-function toStream(events: EventQueue, s: Session, warnings: SharedV3Warning[], onStepEnd: () => void) {
+function toStream(events: EventQueue, warnings: SharedV3Warning[], cancel: () => void) {
   let n = 0;
   return new ReadableStream<LanguageModelV3StreamPart>({
+    cancel,
     async start(c) {
       c.enqueue({ type: "stream-start", warnings });
       let open: { kind: "text" | "reasoning"; id: string } | undefined;
@@ -182,13 +199,11 @@ function toStream(events: EventQueue, s: Session, warnings: SharedV3Warning[], o
       for (;;) {
         const e = await events.next();
         if (e.type === "text" || e.type === "reasoning") { delta(e.type, e.delta); continue; }
-        if (e.type === "error") { close(); c.enqueue({ type: "error", error: e.error }); s.events = undefined; onStepEnd(); c.close(); return; }
+        if (e.type === "error") { close(); c.enqueue({ type: "error", error: e.error }); c.close(); return; }
         if (e.type === "end") {
           close();
-          s.events = undefined;
           const unified = e.stopReason === "max_tokens" ? "length" : e.stopReason === "refusal" ? "content-filter" : e.stopReason === "cancelled" ? "other" : "stop";
           c.enqueue({ type: "finish", finishReason: { unified, raw: e.stopReason }, usage: toUsage(e.usage) });
-          onStepEnd();
           c.close();
           return;
         }
@@ -202,7 +217,6 @@ function toStream(events: EventQueue, s: Session, warnings: SharedV3Warning[], o
           tc = nxt?.type === "tool-call" ? nxt : undefined;
         }
         c.enqueue({ type: "finish", finishReason: { unified: "tool-calls", raw: "tool_use" }, usage: toUsage(undefined) });
-        onStepEnd();
         c.close();
         return;
       }

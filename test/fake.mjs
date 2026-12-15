@@ -1,6 +1,6 @@
 // The provider against test/fixtures/fake-agy.mjs: no agy, no quota.
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -176,6 +176,62 @@ assert.equal((await turn(other, { ...shared, text: "RECALL" })).out, "private | 
 assert.match((await turn(main, { ...shared, text: "CONFIG", variant: "high" })).out, /^gemini-4-neon\/high$/);
 assert.equal((await turn(main, { ...shared, text: "RECALL" })).out, "private | RECALL | CONFIG | RECALL | CONFIG");
 ok("isolated workspaces and sessions; native model round trip without checkpoints");
+
+// Keep a tool pending while another model queues. The continuation must bypass the queue.
+const headers = { "x-opencode-session-id": "lease", [KIND_HEADER]: "primary" };
+const input = { role: "user", content: txt("CALL read {}") };
+const pending = await main.doStream({ headers, prompt: [input], tools: [READ] });
+let call;
+for await (const part of pending.stream) if (part.type === "tool-call") call = part;
+assert.ok(call);
+const waiting = new AbortController();
+const abandoned = turn(other, { key: "lease", history: [input], text: "skip", signal: waiting.signal });
+await new Promise(resolve => setImmediate(resolve));
+waiting.abort();
+await assert.rejects(abandoned, { name: "AbortError" });
+let finished = false;
+const queued = turn(other, { key: "lease", history: [input], text: "CONFIG" }).then(result => {
+  finished = true;
+  return result;
+});
+assert.equal((await turn(main, { key: "parallel", history: [], text: "ping" })).out, "ECHO:ping");
+assert.equal(finished, false);
+const result = { type: "tool-result", toolCallId: call.toolCallId, toolName: "read", output: { type: "text", value: "done" } };
+const resume = part => main.doStream({ headers, tools: [READ], prompt: [input, { role: "tool", content: [part] }] });
+await assert.rejects(resume({ ...result, toolCallId: "wrong" }), /unexpected tool result/);
+const continuation = await resume(result);
+let answer = "";
+for await (const part of continuation.stream) if (part.type === "text-delta") answer += part.delta;
+assert.equal(answer, "RESULT:done");
+assert.match((await queued).out, /^fake-orchestrator\//);
+ok("session lease spans tools, allows continuations and independent sessions");
+
+const recovery = { key: "recovery", history: [] };
+await turn(main, { ...recovery, text: "remember" });
+await assert.rejects(turn(isolated.languageModel("broken"), { ...recovery, text: "bad" }), /model switch failed/);
+assert.match((await turn(main, { ...recovery, text: "CONFIG" })).out, /^gemini-4-neon\//);
+await assert.rejects(turn(main, { ...recovery, text: "CONFIG", variant: "fail-once" }), /effort unavailable/);
+assert.match((await turn(main, { ...recovery, text: "CONFIG", variant: "fail-once" })).out, /\/fail-once$/);
+ok("failed model switches reselect the prior model; failed effort can be retried");
+
+const before = statSync(base.stateFile);
+const committed = readFileSync(base.stateFile, "utf8");
+const failed = await turn(main, { ...recovery, history: [...recovery.history], text: "FAIL_PROMPT" });
+assert.match(failed.error.message, /prompt rejected/);
+assert.equal(readFileSync(base.stateFile, "utf8"), committed);
+assert.equal((await turn(main, { ...recovery, text: "RECALL" })).out, "remember | CONFIG | CONFIG");
+assert.notEqual(statSync(base.stateFile).ino, before.ino);
+assert.equal(statSync(base.stateFile).mode & 0o777, 0o600);
+ok("failed prompt leaves history intact; successful turn replaces private state atomically");
+
+const small = isolated.languageModel("small");
+const limited = { key: "small-window", history: [] };
+await turn(small, { ...limited, text: "s".repeat(80) });
+assert.match((await turn(small, { ...limited, text: "RECALL" })).out, /\[compacted\]/);
+const changing = { key: "switch-window", history: [] };
+await turn(main, { ...changing, text: "s".repeat(80) });
+assert.match((await turn(small, { ...changing, text: "RECALL" })).out, /\[compacted\]/);
+ok("compact at 80% of a smaller reported context window");
 
 process.env.FAKE_BAD_TOKEN = "1";
 const bad = providerWith({ idleMs: 280_000 });

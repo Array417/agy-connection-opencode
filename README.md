@@ -108,6 +108,11 @@ keys, so the bridge doesn't rely on them.
 - Tools or system prompt changed (e.g. agent switch): `session/close` + `session/resume`
   with the new MCP server and prompt. Nothing is replayed.
 - OpenCode restart, idle close (`idleMs`, default 5 min): resumed the same way.
+- Turns queue per conversation until the ACP prompt finishes, including time
+  spent waiting for tools. Tool results continue that turn. Other sessions run independently.
+- A model or effort selection error stops the turn before sending the prompt.
+  The next request can retry. History hashes advance only after a successful,
+  non-cancelled response. State writes use a private temporary file and atomic rename.
 - Providers with matching settings share an `agy acp` front process. It runs in
   its own process group; unloading the plugin (or OpenCode exiting) stops the group.
 - Attachments: images as ACP `image`, text files as embedded `resource`, others as `blob`.
@@ -122,8 +127,10 @@ end with an error in that case, since the process is shared.
 
 ### Proactive compaction
 
-agy reports its context occupancy (`usage_update.used`). When the last normal turn left
-it at or above `compactAt` (default 400K; agy compacts on its own near 512K), the next
+agy reports its context occupancy (`usage_update.used`). The threshold is the lower
+of `compactAt` (default 400K) and 80% of the reported window (`usage_update.size`).
+When switching models, the bridge uses the target model's previously observed
+window if available, otherwise the last reported session size. At the threshold, the next
 turn first sends agy's own `/compact`, shown as a short reasoning block ("Compacting
 agy's context: 412k tokens ≥ compactAt 400k… done in 11.8s."). agy keeps what it learned;
 the occupancy is unknown until the next normal turn reports it. It can't run inside one
@@ -157,6 +164,8 @@ Workers share the configured agy data directory, login and global settings.
 
 ## Test
 
+- `node test/live-switch.mjs` — three real turns using Gemini Neon → Claude Sonnet
+  → Gemini Neon. Checks recall of two random codes without history replay. Uses quota.
 - `npm test` — no agy, no quota:
   - `test/unit.mjs`: history planning, compaction detection, request refusal, model catalog.
   - `test/fake.mjs`: the provider against `test/fixtures/fake-agy.mjs`, a stand-in for

@@ -89,6 +89,7 @@ async function prompt(params) {
   const last = texts[texts.length - 1] ?? "";
   cancelled.delete(id);
 
+  if (last === "FAIL_PROMPT") throw new Error("prompt rejected");
   if (last === "HANG") return new Promise(() => {});
   if (last === "/compact") {
     s.transcript = ["[compacted]"];
@@ -132,7 +133,7 @@ async function prompt(params) {
   save(id, s);
   update(id, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } });
   say(id, reply);
-  update(id, { sessionUpdate: "usage_update", used: s.transcript.join("").length * SCALE, size: 1048576 });
+  update(id, { sessionUpdate: "usage_update", used: s.transcript.join("").length * SCALE, size: s.config.model === "small" ? 100 : 1048576 });
   return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
 }
 
@@ -154,9 +155,14 @@ const handlers = {
   "session/close": (p) => { live.get(p.sessionId)?.mcp?.proc.kill(); live.delete(p.sessionId); return {}; },
   "session/set_config_option": (p) => {
     const s = live.get(p.sessionId);
-    if (p.configId === "thought_level" && s.config.model.includes("orchestrator")) throw { code: -32602, message: "no thinking levels" };
+    if (p.value === "fail-once" && !s.failedEffort) {
+      s.failedEffort = true;
+      throw new Error("effort unavailable");
+    }
+    if (p.configId === "thought_level" && s.config.model.includes("orchestrator")) throw { code: -32602, message: "no such option" };
     s.config[p.configId] = p.value;
-    return {};
+    if (p.value === "broken") throw new Error("model switch failed");
+    return { configOptions: Object.entries(s.config).map(([id, currentValue]) => ({ id, currentValue })) };
   },
   "session/prompt": prompt,
 };

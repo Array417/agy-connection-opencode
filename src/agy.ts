@@ -2,7 +2,7 @@
 // to, and one persistent ACP session per OpenCode session and directory.
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:net";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
 import { join, dirname } from "node:path";
@@ -58,7 +58,8 @@ export interface Session extends Registration {
   acpId: string;
   toolNames: Set<string>;
   cwd: string;
-  modelKey: string;
+  model?: string;
+  thought?: string;
   /** Hash of the tools + system prompt the ACP session was configured with. */
   sig: string;
   /** Local user-message hashes for detecting edits, including turns skipped by agy. */
@@ -74,6 +75,7 @@ export interface Session extends Registration {
   cancelled?: boolean;
   /** agy's last reported context occupancy (usage_update.used) after a normal turn. */
   contextUsed?: number;
+  contextSize?: number;
   /** True while our own /compact turn runs; its updates are not shown or counted. */
   compacting?: boolean;
 }
@@ -106,8 +108,8 @@ export interface AgyOptions {
   stateFile?: string;
   /**
    * Run agy's own /compact before a turn when its last reported context
-   * occupancy is at least this many tokens (default 400_000; agy compacts on its
-   * own near 512K). 0 turns it off.
+   * occupancy reaches this limit (default 400_000) or 80% of the reported window.
+   * 0 turns it off.
    */
   compactAt?: number;
   /** After a cancel, stop the agy process if the turn hasn't ended within this many ms (default 10_000). */
@@ -115,7 +117,7 @@ export interface AgyOptions {
   log?: (m: string) => void;
 }
 
-type Store = Record<string, { acpId: string; cwd: string; at: number; seen?: string[]; contextUsed?: number }>;
+type Store = Record<string, { acpId: string; cwd: string; at: number; seen?: string[]; contextUsed?: number; contextSize?: number }>;
 
 const DEFAULT_COMPACT_AT = 400_000;
 const DEFAULT_CANCEL_GRACE_MS = 10_000;
@@ -140,11 +142,38 @@ export class AgyHost {
   private dir = mkdtempSync(join(tmpdir(), "agy-opencode-"));
   readonly sessions = new Map<string, Session>();
   private byAcpId = new Map<string, Session>();
+  private turns = new Map<string, Promise<void>>();
+  private windows = new Map<string, number>();
 
   constructor(private opts: AgyOptions) {}
 
   readonly id = Math.random().toString(36).slice(2, 6);
   log(m: string) { this.opts.log?.(m); }
+
+  /** Hold the slot until ACP finishes, including time spent waiting for OpenCode tools. */
+  async acquire(key: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const previous = this.turns.get(key);
+    let unlock!: () => void;
+    const slot = new Promise<void>(resolve => { unlock = resolve; });
+    this.turns.set(key, slot);
+    const release = () => {
+      if (this.turns.get(key) === slot) this.turns.delete(key);
+      unlock();
+    };
+    if (previous && signal) {
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => {
+          // Later waiters must still wait for the active turn.
+          previous.then(release);
+          reject(signal.reason);
+        };
+        signal.addEventListener("abort", abort, { once: true });
+        previous.then(() => { signal.removeEventListener("abort", abort); resolve(); });
+      });
+    } else await previous;
+    return release;
+  }
 
   start(): Promise<void> {
     this.ready ??= this.boot().catch((e) => { this.ready = undefined; throw e; });
@@ -209,12 +238,15 @@ export class AgyHost {
   async ensureSession(key: string, cfg: SessionConfig, forceNew = false): Promise<Session> {
     await this.start();
     const live = this.sessions.get(key);
-    if (live && live.sig === cfg.sig && !forceNew) return live;
+    if (live && live.sig === cfg.sig && !forceNew) {
+      clearTimeout(live.idleTimer);
+      return live;
+    }
 
     // On the first turn after upgrading, reuse the selected model's old session.
     const store = this.readStore();
     const stored = store[key] ?? store[cfg.legacyKey];
-    const known = live ? { acpId: live.acpId, seen: live.seen, contextUsed: live.contextUsed } : stored;
+    const known = live ?? stored;
     if (live) await this.close(live, forceNew ? "history diverged" : "config changed");
     // Give each registration its own name rather than trusting agy's collision suffixes.
     const registration = {
@@ -223,13 +255,16 @@ export class AgyHost {
     };
     const params = this.sessionParams(key, cfg, registration);
     if (known && !forceNew) {
+      let resumed = false;
       try {
         await this.acp!.request("session/resume", { sessionId: known.acpId, ...params });
-        this.log(`session ${key} resumed acp ${known.acpId}`);
-        // agy keeps its context across resume, so the last known occupancy still holds.
-        return this.track(key, known.acpId, cfg, registration, known.seen ?? [], known.contextUsed);
+        resumed = true;
       } catch (e: any) {
         this.log(`resume ${known.acpId} failed (${e?.message}); starting new session`);
+      }
+      if (resumed) {
+        this.log(`session ${key} resumed acp ${known.acpId}`);
+        return this.track(key, known.acpId, cfg, registration, known.seen ?? [], known.contextUsed, known.contextSize);
       }
     }
     const res = await this.acp!.request("session/new", params);
@@ -238,11 +273,11 @@ export class AgyHost {
   }
 
   /** Persist local history hashes for resume. */
-  setSeen(s: Session, seen: string[]) {
-    s.seen = seen;
+  private setSeen(s: Session, seen: string[]) {
     const store = this.readStore();
-    store[s.key] = { acpId: s.acpId, cwd: s.cwd, at: Date.now(), seen, contextUsed: s.contextUsed };
+    store[s.key] = { acpId: s.acpId, cwd: s.cwd, at: Date.now(), seen, contextUsed: s.contextUsed, contextSize: s.contextSize };
     this.writeStore(store);
+    s.seen = seen;
   }
 
   private sessionParams(key: string, cfg: SessionConfig, { serverName, socketToken }: Registration) {
@@ -266,12 +301,12 @@ export class AgyHost {
     };
   }
 
-  private track(key: string, acpId: string, cfg: SessionConfig, registration: Registration, seen: string[], contextUsed?: number): Session {
+  private track(key: string, acpId: string, cfg: SessionConfig, registration: Registration, seen: string[], contextUsed?: number, contextSize?: number): Session {
     const toolNames = new Set(cfg.tools.map(t => t.name));
-    const s: Session = { key, acpId, ...registration, toolNames, cwd: cfg.cwd, modelKey: "", sig: cfg.sig, seen, held: new Map(), contextUsed };
+    const s: Session = { key, acpId, ...registration, toolNames, cwd: cfg.cwd, sig: cfg.sig, seen, held: new Map(), contextUsed, contextSize };
+    this.setSeen(s, seen);
     this.sessions.set(key, s);
     this.byAcpId.set(acpId, s);
-    this.setSeen(s, seen);
     return s;
   }
 
@@ -285,27 +320,37 @@ export class AgyHost {
     await this.acp?.request("session/close", { sessionId: s.acpId }).catch((e) => this.log(`close failed: ${e?.message}`));
   }
 
-  /** Called when a turn ends or hands tools to OpenCode; (re)arms the idle timer. */
+  /** Only arm idle close after the whole turn finishes. */
   touch(s: Session) {
+    if (this.sessions.get(s.key) !== s) return;
     clearTimeout(s.idleTimer);
     const ms = this.opts.idleMs ?? 5 * 60_000;
     s.idleTimer = setTimeout(() => {
       // Don't close while OpenCode is running our tools or a turn is streaming.
-      if (s.held.size > 0 || s.events) return this.touch(s);
+      if (this.turns.has(s.key) || s.events) return this.touch(s);
       void this.close(s, "idle");
     }, ms);
     s.idleTimer.unref();
   }
 
   private readStore(): Store {
-    try { return JSON.parse(readFileSync(this.stateFile, "utf8")); } catch { return {}; }
+    try { return JSON.parse(readFileSync(this.stateFile, "utf8")); } catch (error: any) {
+      if (error.code === "ENOENT") return {};
+      throw error;
+    }
   }
 
   private writeStore(store: Store) {
     // Keep the newest 500 mappings.
     const entries = Object.entries(store).sort((a, b) => b[1].at - a[1].at).slice(0, 500);
     mkdirSync(dirname(this.stateFile), { recursive: true });
-    writeFileSync(this.stateFile, JSON.stringify(Object.fromEntries(entries), null, 1));
+    const temp = `${this.stateFile}.${randomBytes(12).toString("hex")}.tmp`;
+    try {
+      writeFileSync(temp, JSON.stringify(Object.fromEntries(entries), null, 1), { mode: 0o600, flag: "wx" });
+      renameSync(temp, this.stateFile);
+    } finally {
+      rmSync(temp, { force: true });
+    }
   }
 
   private get stateFile() {
@@ -313,16 +358,24 @@ export class AgyHost {
   }
 
   async setModel(s: Session, model: string, thought?: string) {
-    const key = `${model}/${thought ?? ""}`;
-    if (s.modelKey === key) return;
-    await this.acp!.request("session/set_config_option", { sessionId: s.acpId, configId: "model", value: model });
-    if (thought) {
-      // Models without effort levels (e.g. the orchestrators) reject this; run at agy's default.
-      await this.acp!.request("session/set_config_option", { sessionId: s.acpId, configId: "thought_level", value: thought })
-        .catch((e) => this.log(`thought_level ${thought} not applied for ${model}: ${e?.message}`));
+    const configure = async (configId: string, value: string) => {
+      const result = await this.acp!.request("session/set_config_option", { sessionId: s.acpId, configId, value });
+      const actual = result?.configOptions?.find((c: any) => c.id === configId)?.currentValue;
+      if (actual != null && actual !== value) throw new Error(`agy selected ${configId} ${actual} instead of ${value}`);
+    };
+    if (s.model !== model) {
+      // A failed RPC may have changed the worker. Re-select explicitly on the next turn.
+      s.model = s.thought = undefined;
+      await configure("model", model);
+      s.model = model;
+      s.contextSize = this.windows.get(model) ?? s.contextSize;
     }
-    this.log(`session ${s.key}: model ${model}, effort ${thought ?? "(agy default)"}`);
-    s.modelKey = key;
+    if (thought && thought !== s.thought) {
+      s.thought = undefined;
+      await configure("thought_level", thought);
+      s.thought = thought;
+    }
+    this.log(`session ${s.key}: model ${model}, effort ${s.thought ?? "(agy current)"}`);
   }
 
   /**
@@ -330,25 +383,33 @@ export class AgyHost {
    * or "error" event. Runs agy's /compact first when the session is over
    * `compactAt` (shown as a short reasoning block).
    */
-  prompt(s: Session, blocks: unknown[]) {
+  prompt(s: Session, blocks: unknown[], seen: string[], release: () => void) {
     clearTimeout(s.idleTimer);
     clearTimeout(s.cancelTimer);
     s.cancelled = false;
     const q = new EventQueue();
     s.events = q;
-    const done = () => { if (s.events === q) s.events = undefined; clearTimeout(s.cancelTimer); };
     (async () => {
       await this.compactIfNeeded(s, q);
       if (s.cancelled) return { stopReason: "cancelled" };
-      return this.acp!.request("session/prompt", { sessionId: s.acpId, prompt: blocks });
+      const result = await this.acp!.request("session/prompt", { sessionId: s.acpId, prompt: blocks });
+      if (!s.cancelled && result?.stopReason !== "cancelled") this.setSeen(s, seen);
+      return result;
     })()
-      .then((r) => { done(); q.push({ type: "end", stopReason: r?.stopReason ?? "end_turn", usage: r?.usage }); })
-      .catch((error) => { done(); q.push({ type: "error", error }); });
+      .finally(() => {
+        s.events = undefined;
+        clearTimeout(s.cancelTimer);
+        this.touch(s);
+        release();
+      })
+      .then(r => q.push({ type: "end", stopReason: r?.stopReason ?? "end_turn", usage: r?.usage }))
+      .catch(error => q.push({ type: "error", error }));
     return q;
   }
 
   private async compactIfNeeded(s: Session, q: EventQueue) {
-    const at = this.opts.compactAt ?? DEFAULT_COMPACT_AT;
+    const limit = this.opts.compactAt ?? DEFAULT_COMPACT_AT;
+    const at = s.contextSize ? Math.min(limit, Math.ceil(s.contextSize * 0.8)) : limit;
     const before = s.contextUsed;
     if (!at || before === undefined || before < at) return;
     const k = (n: number) => `${Math.round(n / 1000)}k`;
@@ -358,7 +419,7 @@ export class AgyHost {
     try {
       const r = await this.acp!.request("session/prompt", { sessionId: s.acpId, prompt: COMPACT_PROMPT });
       const ok = r?.stopReason === "end_turn";
-      if (ok) this.setContextUsed(s, undefined); // unknown until the next normal turn reports it
+      if (ok) s.contextUsed = undefined; // unknown until the next normal turn reports it
       this.log(`session ${s.key}: compaction at ${before} tokens -> ${r?.stopReason} in ${Date.now() - started}ms`);
       q.push({ type: "reasoning", delta: ok ? ` done in ${((Date.now() - started) / 1000).toFixed(1)}s.` : ` did not complete (${r?.stopReason}); continuing.` });
     } catch (e: any) {
@@ -430,13 +491,6 @@ export class AgyHost {
     this.server = undefined;
   }
 
-  private setContextUsed(s: Session, used: number | undefined) {
-    if (s.contextUsed === used) return;
-    s.contextUsed = used;
-    const store = this.readStore();
-    if (store[s.key]) { store[s.key].contextUsed = used; this.writeStore(store); }
-  }
-
   private onMcpCall(p: { sessionKey: string; token: string; name: string; arguments: unknown }) {
     const s = this.sessions.get(p.sessionKey);
     if (!s || s.socketToken !== p.token) throw new Error("unauthorized MCP bridge call");
@@ -454,7 +508,13 @@ export class AgyHost {
     const u = p?.update;
     if (!s || !u) return;
     if (s.compacting) return; // our own /compact turn: not shown, its usage isn't occupancy
-    if (u.sessionUpdate === "usage_update" && typeof u.used === "number") this.setContextUsed(s, u.used);
+    if (u.sessionUpdate === "usage_update") {
+      if (Number.isFinite(u.used) && u.used >= 0) s.contextUsed = u.used;
+      if (Number.isFinite(u.size) && u.size > 0) {
+        s.contextSize = u.size;
+        if (s.model) this.windows.set(s.model, u.size);
+      }
+    }
     if (!s.events) return;
     const text = u.content?.type === "text" ? u.content.text : undefined;
     if (u.sessionUpdate === "agent_message_chunk" && text) s.events.push({ type: "text", delta: text });
