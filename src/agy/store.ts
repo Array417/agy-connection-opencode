@@ -13,7 +13,8 @@ function validEntry(entry: Store[string]) {
     [entry.seen, entry.fingerprints].every(list => list === undefined ||
       (Array.isArray(list) && list.every(hash => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash)))) &&
     [entry.contextUsed, entry.contextSize].every(n => n === undefined || (Number.isFinite(n) && n >= 0)) &&
-    (entry.contextModel === undefined || typeof entry.contextModel === "string");
+    (entry.contextModel === undefined || typeof entry.contextModel === "string") &&
+    (entry.reply === undefined || (typeof entry.reply === "string" && /^[a-f0-9]{64}$/.test(entry.reply)));
 }
 
 export class SessionStore {
@@ -41,7 +42,7 @@ export class SessionStore {
     const store = this.readStore();
     // Once migrated, the old per-model key must not resurrect a deleted session.
     if (legacyKey && !store[s.key]) delete store[legacyKey];
-    store[s.key] = { acpId: s.acpId, cwd: s.cwd, at: Date.now(), seen, fingerprints: s.fingerprints,
+    store[s.key] = { acpId: s.acpId, cwd: s.cwd, at: Date.now(), seen, fingerprints: s.fingerprints, reply: s.reply,
       contextUsed: s.contextUsed, contextSize: s.contextSize, contextModel: s.contextModel };
     this.writeStore(store);
     s.seen = seen;

@@ -85,6 +85,13 @@ assert.deepEqual(plan([replay], h(u("1"), u("2"))), { kind: "continue" });
 const mention = [u("1"), a(`see ${COMPACTION_MARKER} in history.ts`), u(`grep ${COMPACTION_MARKER}`), a("ok")];
 assert.equal(plan(mention, h(u("1"))).kind, "catch-up");
 assert.equal(plan(mention, h(u("1"))).missed.length, 2);
+// After compaction, a repeated message is agy's only when its group holds agy's reply.
+const { replies } = await import("../dist/context/fingerprint.js");
+const agyReply = replies([u("2"), a("x")])[0];
+assert.deepEqual(plan([summary, u("2"), a(" x\n")], h(u("1"), u("2")), agyReply), { kind: "continue" });
+assert.equal(plan([summary, u("2"), a("other")], h(u("1"), u("2")), agyReply).missed.length, 2);
+const repeated = plan([summary, u("2"), a("x"), u("2"), a("other")], h(u("2"), u("2")), agyReply);
+assert.deepEqual(repeated.missed.map(m => m.content[0].text), ["2", "other"]);
 
 // Transcript keeps text, names tool calls, drops reasoning.
 const t = transcript([u("hi"), { role: "assistant", content: [{ type: "reasoning", text: "secret" }, { type: "tool-call", toolName: "read", input: { filePath: "/a" } }] }]);

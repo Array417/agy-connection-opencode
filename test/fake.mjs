@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAntigravity } from "../dist/index.js";
 import { KIND_HEADER, VARIANT_HEADER } from "../dist/context/instructions.js";
+import { COMPACTION_MARKER } from "../dist/context/history.js";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-agy.mjs");
 chmodSync(fake, 0o755);
@@ -174,6 +175,39 @@ ok("agent switch resumes with new system prompt");
   assert.ok(logs.some(line => line.includes("resume failed")));
   assert.match(fallback.out, /conversation-checkpoint[\s\S]*NEW/);
   ok("failed resume restores history into the new session");
+}
+
+{
+  // Another provider replaced agy's last reply: agy must not keep its own answer.
+  const key = "replaced-reply";
+  const history = [];
+  await turn(lm, { key, history, text: "pick a database" });
+  history[1].content = [{ type: "text", text: "ECHO:pick " }, { type: "text", text: "a database\n" }];
+  const start = logs.length;
+  await turn(lm, { key, history, text: "same reply, other chunks" });
+  assert.ok(!logs.slice(start).some(line => line.includes("history diverged")), "chunking alone is not a new reply");
+  history[3].content = txt("OTHER_REPLY: PostgreSQL");
+  const rebuilt = await turn(lm, { key, history, text: "RECALL" });
+  assert.match(rebuilt.out, /^<conversation-checkpoint>[\s\S]*OTHER_REPLY: PostgreSQL/);
+  assert.ok(logs.slice(start).some(line => line.includes("history diverged")));
+  ok("a replaced last reply rebuilds the session");
+}
+
+{
+  // OpenCode compacted, then another provider answered the same words agy saw last.
+  const summary = { role: "user", content: txt(`${COMPACTION_MARKER}\nsummary`) };
+  const other = [{ role: "user", content: txt("continue") }, { role: "assistant", content: txt("OTHER_REPLY") }];
+  for (const keepTail of [false, true]) {
+    const key = `compact-repeat-${keepTail}`;
+    const history = [];
+    await turn(lm, { key, history, text: "continue" });
+    const compacted = [summary, ...(keepTail ? history : []), ...other];
+    const r = await turn(lm, { key, history: compacted, text: "RECALL" });
+    const caught = r.out.slice(r.out.indexOf("<conversation-checkpoint>"));
+    assert.match(caught, /\[user\]\ncontinue\n\n\[assistant\]\nOTHER_REPLY/, `tail kept: ${keepTail}`);
+    assert.doesNotMatch(caught, /ECHO:continue/, "the kept tail is not replayed");
+  }
+  ok("after compaction a repeated message answered elsewhere is caught up");
 }
 
 // 8. Proactive compaction: over compactAt, agy's /compact runs before the turn.

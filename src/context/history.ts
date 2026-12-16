@@ -2,13 +2,15 @@
 //
 // agy cannot load history it did not write, and it cannot fork at a position
 // (it announces no ACP cursors). So, like OpenCode's Claude provider:
-//  - we remember which OpenCode user messages agy has received (`seen`);
+//  - we remember which OpenCode user messages agy has received (`seen`), in
+//    order, and a signature of agy's last reply (see fingerprint.ts);
 //  - messages agy missed (another model answered) are sent once, wrapped in
 //    <conversation-checkpoint>, before the new user message;
 //  - if the history no longer extends what agy saw (undo, edit, compaction),
 //    agy starts a new session and gets the whole history as a checkpoint.
 import { createHash } from "node:crypto";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
+import { replies } from "./fingerprint.js";
 
 export type Msg = LanguageModelV3Prompt[number];
 
@@ -71,17 +73,27 @@ export type Plan =
 
 /**
  * `prior`: OpenCode messages before the new user message (no system messages).
- * `seen`: user-message hashes agy has received.
+ * `seen`: user-message hashes agy has received, in order.
+ * `reply`: signature of agy's reply to the last of them, when known.
  */
-export function plan(prior: Msg[], seen: string[]): Plan {
-  // First turn after our own compaction: OpenCode replaced the history with a
-  // summary, but agy still holds the whole conversation. Treat everything up to
-  // the summary as seen; only user messages agy never received count as missed.
+export function plan(prior: Msg[], seen: string[], reply?: string): Plan {
+  // First turn after our own compaction: OpenCode replaced older history with a
+  // summary and kept a recent tail, but agy still holds the whole conversation.
+  // The tail agy saw is the end of `seen`, in order, and its last group holds
+  // agy's reply. Equal hashes alone are not enough: "continue" may be typed again
+  // and answered by another model. Everything after the tail is missed.
   const c = findLastIndex(prior, isCompactionSummary);
   if (c >= 0 && seen.length > 0 && !seen.includes(hashUser(prior[c]))) {
     const after = prior.slice(c + 1);
-    const first = after.findIndex((m) => m.role === "user" && !seen.includes(hashUser(m)));
-    return first < 0 ? { kind: "continue" } : { kind: "catch-up", missed: after.slice(first) };
+    const starts = after.flatMap((m, i) => m.role === "user" ? [i] : []);
+    const hashes = starts.map(i => hashUser(after[i]));
+    const signatures = replies(after);
+    let kept = Math.min(hashes.length, seen.length);
+    for (; kept > 0; kept--) {
+      const tail = seen.slice(-kept);
+      if (hashes.slice(0, kept).every((h, i) => h === tail[i]) && (!reply || signatures[kept - 1] === reply)) break;
+    }
+    return kept === starts.length ? { kind: "continue" } : { kind: "catch-up", missed: after.slice(starts[kept]) };
   }
 
   const users = prior.map((m, i) => ({ m, i })).filter((x) => x.m.role === "user");

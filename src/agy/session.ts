@@ -60,6 +60,10 @@ export interface Session extends Registration {
   metrics?: TurnMetrics;
   background?: boolean;
   fingerprints?: string[];
+  /** replySignature of agy's reply to the last seen user message; saved with `seen`. */
+  reply?: string;
+  /** Text agy has streamed in the running turn. */
+  streamed?: string;
   /** Armed by cancel(): kills agy if the turn hasn't ended by then. */
   cancelTimer?: NodeJS.Timeout;
   /** Set by cancel() so a pending compaction doesn't go on to send the prompt. */
@@ -83,7 +87,7 @@ export interface SessionConfig {
   sig: string;
 }
 
-export type ResumeState = Pick<Session, "acpId" | "contextUsed" | "contextSize" | "contextModel" | "fingerprints"> & { seen?: string[] };
+export type ResumeState = Pick<Session, "acpId" | "contextUsed" | "contextSize" | "contextModel" | "fingerprints" | "reply"> & { seen?: string[] };
 
 export async function openSession(
   acp: JsonRpcPeer, mcp: McpServer, key: string, cfg: SessionConfig,
@@ -109,7 +113,7 @@ export async function openSession(
       if (metrics) metrics.resumeMs = elapsed;
       log(`session ${key} resumed acp in ${elapsed.toFixed(2)}ms`);
       const { acpId, seen, contextUsed, contextSize } = known;
-      return { ...base, acpId, seen: seen ?? [], contextUsed, contextSize, contextModel: known.contextModel, fingerprints: known.fingerprints };
+      return { ...base, acpId, seen: seen ?? [], contextUsed, contextSize, contextModel: known.contextModel, fingerprints: known.fingerprints, reply: known.reply };
     }
   }
   const res = await acp.request("session/new", params);

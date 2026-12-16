@@ -9,7 +9,7 @@ import { DEFAULT_APP_DATA_DIR, killGroup, spawnAgy } from "./process.js";
 import { EventQueue, openSession, sessionKey, type Session, type SessionConfig } from "./session.js";
 import { SessionStore } from "./store.js";
 import { hashUser, isCompactionSummary, plan, type Msg } from "../context/history.js";
-import { fingerprints } from "../context/fingerprint.js";
+import { fingerprints, replies, replySignature } from "../context/fingerprint.js";
 import { AgyError, spawnError } from "../language-model/agy-error.js";
 import { TurnMetrics } from "../metrics/collector.js";
 import { McpServer } from "../tools/server.js";
@@ -194,10 +194,13 @@ export class AgyHost {
     const live = this.sessions.get(key);
     const known = live ?? this.store.lookup(key, cfg.legacyKey);
     const groups = fingerprints(prior);
+    const seen = known?.seen ?? [];
+    const compacted = prior.some(m => isCompactionSummary(m) && !seen.includes(hashUser(m)));
     const changed = known?.fingerprints?.some((hash, i) => groups[i] !== hash);
-    const compacted = changed && prior.some(m => isCompactionSummary(m) && !known?.seen?.includes(hashUser(m)));
-    const history = changed && !compacted
-      ? { kind: "restart" as const, missed: prior } : plan(prior, known?.seen ?? []);
+    // agy's last reply is the group after those saved with it; another model may have replaced it.
+    const last = known?.fingerprints && known.reply ? replies(prior)[known.fingerprints.length] : undefined;
+    const history = !compacted && (changed || (last !== undefined && last !== known?.reply))
+      ? { kind: "restart" as const, missed: prior } : plan(prior, seen, known?.reply);
     const forceNew = history.kind === "restart";
     if (live && live.sig === cfg.sig && !forceNew) {
       clearTimeout(live.idleTimer);
@@ -283,6 +286,7 @@ export class AgyHost {
     const q = new EventQueue();
     s.events = q;
     s.metrics = metrics;
+    s.streamed = "";
     metrics?.ready();
     const limit = this.opts.streamTimeoutMs ?? 300_000;
     let timer: NodeJS.Timeout | undefined;
@@ -303,6 +307,7 @@ export class AgyHost {
       const result = await this.acp!.request("session/prompt", { sessionId: s.acpId, prompt: blocks });
       if (!s.cancelled && result?.stopReason !== "cancelled") {
         s.fingerprints = groups;
+        s.reply = replySignature(s.streamed ?? "");
         this.store.setSeen(s, seen);
       }
       return result;
@@ -315,6 +320,7 @@ export class AgyHost {
         clearTimeout(timer);
         s.activity = undefined;
         s.metrics = undefined;
+        s.streamed = undefined;
         s.events = undefined;
         for (const unwatch of s.aborts?.values() ?? []) unwatch();
         s.aborts?.clear();
@@ -446,7 +452,10 @@ export class AgyHost {
     const text = u.content?.type === "text" ? u.content.text : undefined;
     if (text && (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk"))
       s.metrics?.output(u.sessionUpdate === "agent_message_chunk");
-    if (u.sessionUpdate === "agent_message_chunk" && text) s.events.push({ type: "text", delta: text });
+    if (u.sessionUpdate === "agent_message_chunk" && text) {
+      s.streamed = (s.streamed ?? "") + text;
+      s.events.push({ type: "text", delta: text });
+    }
     else if (u.sessionUpdate === "agent_thought_chunk" && text) s.events.push({ type: "reasoning", delta: text });
     else if (u.sessionUpdate === "tool_call") this.log(u.name === "read_file" ? "agy tool_call read_file" : "agy tool_call");
     if (u.name === "generate_image" && u.sessionUpdate === "tool_call_update" && u.status === "completed") {
