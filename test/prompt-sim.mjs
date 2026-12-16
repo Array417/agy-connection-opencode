@@ -83,6 +83,31 @@ try {
   assert.match(out, /first {2}message[\s\S]* \| CALL read/);
   assert.doesNotMatch(out, /conversation-checkpoint/);
   console.log("Multi-turn session: 1 ACP session, no checkpoint");
+
+  // A tool turn reports agy's context, not the turn's sum; past a small window OpenCode
+  // compacts through the plugin's hook, which reads OpenCode's own message shape.
+  writeFileSync(join(cwd, ".config/opencode/opencode.json"), JSON.stringify({
+    plugins: [{ package: new URL("../", import.meta.url).href, options: { agyPath: fake } }],
+    providers: { antigravity: { models: { "gemini-4-neon": { limit: { context: 40000, input: 40000 } } } } },
+    compaction: { background: false, buffer: "20%" },
+  }));
+  const compactState = join(cwd, "fake-compact");
+  const compactEnv = { PATH: process.env.PATH, HOME: cwd, FAKE_AGY_STATE: compactState, TMPDIR: cwd, FAKE_AGY_SCALE: "1000" };
+  const opencode = (...args) => execFileSync("opencode", args, { cwd, env: compactEnv, timeout: 60000, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  for (const text of [`CALL read {"path":"${join(cwd, "AGENTS.md")}"}`, "after compaction"]) {
+    opencode("run", "--standalone", "--auto", "-m", "antigravity/gemini-4-neon", "--session", "ses_agypromptsim0002", text);
+  }
+  const messages = JSON.parse(opencode("api", "--standalone", "get", "/api/session/ses_agypromptsim0002/message")).data;
+  const tool = messages.find(m => m.tokens?.input);
+  const first = readdirSync(compactState).map(f => JSON.parse(readFileSync(join(compactState, f), "utf8")))
+    .find(s => s.transcript[0].startsWith("CALL read"));
+  assert.equal(tool.tokens.input + tool.tokens.cache.read + tool.tokens.cache.write, first.transcript.join("").length * 1000,
+    "OpenCode sees agy's context occupancy, not the turn's sum");
+  const summary = messages.find(m => m.type === "compaction");
+  assert.ok(summary && JSON.stringify(summary).includes("[agy-bridge compaction checkpoint]"), "compaction used the bridge summary");
+  assert.match(JSON.stringify(summary), /\[result read\]/);
+  assert.equal(JSON.parse(opencode("api", "--standalone", "get", "/api/session/ses_agypromptsim0002")).data.outcome, "succeeded");
+  console.log("Compaction: context-sized usage, bridge summary with tool results");
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }
