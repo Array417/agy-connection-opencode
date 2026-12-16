@@ -334,6 +334,24 @@ assert.equal((await turn(corrupt.languageModel("gemini-4-neon"), { key: "corrupt
 assert.ok(readdirSync(dir).some(f => f.startsWith("corrupt.json.corrupt-")));
 assert.ok(JSON.parse(readFileSync(corruptState, "utf8")));
 await corrupt.shutdown();
+const valid = JSON.parse(readFileSync(corruptState, "utf8"));
+writeFileSync(corruptState, JSON.stringify({ ...valid, broken: null, bad: { ...Object.values(valid)[0], fingerprints: "bad" } }));
+assert.equal((await turn(corrupt("gemini-4-neon"), { key: "other", history: [], text: "ok" })).out, "ECHO:ok");
+const repaired = JSON.parse(readFileSync(corruptState, "utf8"));
+assert.deepEqual(repaired[Object.keys(valid)[0]], Object.values(valid)[0]);
+assert.equal(Object.keys(repaired).length, 2);
+await corrupt.shutdown();
+ok("invalid entries do not break unrelated sessions");
+
+// Only the temporary filename exceeds NAME_MAX, so failure follows session/new.
+process.env.FAKE_CLOSE_FILE = join(dir, "closed");
+const failedCommit = providerWith({ stateFile: join(dir, "s".repeat(240)) });
+await assert.rejects(turn(failedCommit("gemini-4-neon"), { key: "failed", history: [], text: "no" }), /ENAMETOOLONG/);
+assert.match(readFileSync(process.env.FAKE_CLOSE_FILE, "utf8"), /^fake-/);
+await failedCommit.shutdown();
+delete process.env.FAKE_CLOSE_FILE;
+ok("failed state commit closes the new ACP session");
+
 const logFile = join(dir, "bridge.log");
 const publicLog = join(dir, "public.log");
 writeFileSync(publicLog, "original");

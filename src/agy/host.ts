@@ -212,7 +212,12 @@ export class AgyHost {
       throw new AgyError("SESSION_FAILED", "Session deleted");
     }
     if (metrics) metrics.mode = metrics.resumeMs != null ? "resume" : cold ? "cold" : "new";
-    this.store.setSeen(s, s.seen, cfg.legacyKey);
+    try {
+      this.store.setSeen(s, s.seen, cfg.legacyKey);
+    } catch (error) {
+      await this.close(s, "state write failed");
+      throw error;
+    }
     this.sessions.set(key, s);
     this.byAcpId.set(s.acpId, s);
     // A failed resume falls back to a blank session that needs the prior messages.

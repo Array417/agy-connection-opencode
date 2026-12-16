@@ -121,6 +121,8 @@ agy 目前沒有公開記載的記憶停用設定。`disableMemory` 和 `disable
 
 ## 會話生命週期
 
+若狀態檔只有部分映射欄位損壞，橋接程式會略過無效項目，在下次寫入時保留其餘有效映射。
+
 - 外掛需要 `x-opencode-session-id` 和已解析的工作目錄。會話 ID 與目錄合併後的雜湊值會用來查找對應的 agy 會話。對應關係存於 `~/.local/state/opencode-antigravity-acp/sessions.json`，可用 `stateFile` 設定。升級時，若有舊的對應關係，會沿用升級後首個選用模型的對應關係。舊有各模型的對話紀錄會維持獨立。
 - 工具或系統提示詞變更時（例如切換代理），外掛會先執行 `session/close`，再以新的 MCP 伺服器和提示詞執行 `session/resume`。工具按名稱排序，因此只有排列次序改變時會沿用現有會話。
 - OpenCode 重啟或會話閒置關閉後，外掛會先比對歷史紀錄。若已編輯或撤銷舊訊息而需要重建會話，便會跳過 `session/resume`。

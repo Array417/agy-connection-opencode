@@ -6,6 +6,16 @@ import { sessionKey, type ResumeState, type Session } from "./session.js";
 
 type Store = Record<string, ResumeState & { cwd: string; at: number }>;
 
+function validEntry(entry: Store[string]) {
+  return typeof entry?.acpId === "string" && entry.acpId.trim() !== "" &&
+    typeof entry.cwd === "string" && entry.cwd.trim() !== "" &&
+    Number.isFinite(entry.at) && entry.at >= 0 &&
+    [entry.seen, entry.fingerprints].every(list => list === undefined ||
+      (Array.isArray(list) && list.every(hash => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash)))) &&
+    [entry.contextUsed, entry.contextSize].every(n => n === undefined || (Number.isFinite(n) && n >= 0)) &&
+    (entry.contextModel === undefined || typeof entry.contextModel === "string");
+}
+
 export class SessionStore {
   constructor(private file: string | undefined, private log: (message: string) => void) {}
 
@@ -44,13 +54,18 @@ export class SessionStore {
       throw error;
     }
     try {
-      const store = JSON.parse(raw);
-      if (store && typeof store === "object" && !Array.isArray(store)) return store;
+      const store: Store = JSON.parse(raw);
+      if (store && typeof store === "object" && !Array.isArray(store)) {
+        for (const [key, entry] of Object.entries(store)) {
+          if (!validEntry(entry)) delete store[key];
+        }
+        return store;
+      }
     } catch { /* set aside below */ }
     // A damaged file must not fail every turn. Its sessions start new.
     const aside = `${this.stateFile}.corrupt-${Date.now()}`;
     renameSync(this.stateFile, aside);
-    this.log(`state file is not a JSON object; moved to ${aside}`);
+    this.log("invalid state file moved aside");
     return {};
   }
 

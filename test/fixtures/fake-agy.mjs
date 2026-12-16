@@ -194,7 +194,12 @@ const handlers = {
     open(p.sessionId, p, JSON.parse(readFileSync(file(p.sessionId), "utf8")));
     return {};
   },
-  "session/close": (p) => { live.get(p.sessionId)?.mcp?.proc.kill(); live.delete(p.sessionId); return {}; },
+  "session/close": (p) => {
+    if (process.env.FAKE_CLOSE_FILE && live.has(p.sessionId)) writeFileSync(process.env.FAKE_CLOSE_FILE, p.sessionId);
+    live.get(p.sessionId)?.mcp?.proc.kill();
+    live.delete(p.sessionId);
+    return {};
+  },
   "session/set_config_option": (p) => {
     const s = live.get(p.sessionId);
     if (p.value === "fail-once" && !s.failedEffort) {
