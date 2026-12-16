@@ -1,4 +1,11 @@
-import type { LanguageModelV3CallOptions, LanguageModelV3ToolResultOutput } from "@ai-sdk/provider";
+import type { LanguageModelV3CallOptions } from "@ai-sdk/provider";
+
+export function isToolMedia(prompt: LanguageModelV3CallOptions["prompt"], i: number) {
+  const m = prompt[i];
+  return m?.role === "user" && prompt[i - 1]?.role === "tool" && m.content[0]?.type === "text" &&
+    m.content[0].text === "Attached media from tool result:" && m.content.length > 1 &&
+    m.content.slice(1).every(p => p.type === "file");
+}
 
 /** OpenCode user message -> ACP content blocks (agy advertises image + embeddedContext). */
 export function userBlocks(m: LanguageModelV3CallOptions["prompt"][number] | undefined): unknown[] {
@@ -29,18 +36,4 @@ function toBase64(d: Uint8Array | string | URL): string {
   }
   if (typeof d === "string") return d; // AI SDK: strings are base64
   return Buffer.from(d).toString("base64");
-}
-
-export function toMcpResult(o: LanguageModelV3ToolResultOutput) {
-  const text = (t: string, isError = false) => ({ content: [{ type: "text", text: t }], isError });
-  switch (o.type) {
-    case "text": return text(o.value);
-    case "json": return text(JSON.stringify(o.value));
-    case "error-text": return text(o.value, true);
-    case "error-json": return text(JSON.stringify(o.value), true);
-    case "execution-denied": return text(`Tool execution denied${o.reason ? `: ${o.reason}` : ""}`, true);
-    case "content":
-      return { content: o.value.map((p: any) => (p.type === "text" ? { type: "text", text: p.text } : { type: "text", text: `[${p.type} omitted]` })), isError: false };
-    default: return text(JSON.stringify(o));
-  }
 }

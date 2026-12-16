@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { ResumeState, Session } from "./session.js";
+import { sessionKey, type ResumeState, type Session } from "./session.js";
 
 type Store = Record<string, ResumeState & { cwd: string; at: number }>;
 
@@ -14,10 +14,25 @@ export class SessionStore {
     return store[key] ?? store[legacyKey];
   }
 
-  /** Persist local history hashes for resume. */
-  setSeen(s: Session, seen: string[]) {
+  remove(id: string) {
     const store = this.readStore();
-    store[s.key] = { acpId: s.acpId, cwd: s.cwd, at: Date.now(), seen, contextUsed: s.contextUsed, contextSize: s.contextSize };
+    let changed = false;
+    for (const [key, entry] of Object.entries(store)) {
+      if (entry?.cwd && key === sessionKey(id, entry.cwd)) {
+        delete store[key];
+        changed = true;
+      }
+    }
+    if (changed) this.writeStore(store);
+  }
+
+  /** Persist local history hashes for resume. */
+  setSeen(s: Session, seen: string[], legacyKey?: string) {
+    const store = this.readStore();
+    // Once migrated, the old per-model key must not resurrect a deleted session.
+    if (legacyKey && !store[s.key]) delete store[legacyKey];
+    store[s.key] = { acpId: s.acpId, cwd: s.cwd, at: Date.now(), seen, fingerprints: s.fingerprints,
+      contextUsed: s.contextUsed, contextSize: s.contextSize, contextModel: s.contextModel };
     this.writeStore(store);
     s.seen = seen;
   }

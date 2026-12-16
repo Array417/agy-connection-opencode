@@ -1,0 +1,6 @@
+{"method":"initialize","result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}
+{"method":"session/new","result":{"sessionId":"fixture-session"}}
+{"method":"session/set_config_option","result":{"configOptions":[{"id":"model","currentValue":"gemini-4-neon"}]}}
+{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"sample"}}}
+{"update":{"sessionUpdate":"usage_update","size":1048576,"used":33}}
+{"method":"session/prompt","result":{"stopReason":"end_turn"}}

@@ -6,6 +6,7 @@
 import { tmpdir } from "node:os";
 import { DEFAULT_APP_DATA_DIR, killGroup, spawnAgy } from "./agy/process.js";
 import { JsonRpcPeer } from "./agy/jsonrpc.js";
+import { spawnError } from "./language-model/agy-error.js";
 
 export const SEARCH_AGENT = "opencode-search";
 const REDIRECT = /^https:\/\/vertexaisearch\.cloud\.google\.com\/grounding-api-redirect\//;
@@ -38,6 +39,7 @@ export async function search(query: string, opts: SearchOptions = {}, signal?: A
   proc.stderr!.resume();
   const stop = () => { if (proc.pid) killGroup(proc.pid, "SIGKILL"); };
   const acp = new JsonRpcPeer(proc.stdout!, proc.stdin!, log);
+  proc.once("error", e => acp.close(spawnError(e)));
   let text = "";
   let searched = false;
   acp.onNotification("session/update", (p) => {

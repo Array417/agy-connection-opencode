@@ -1,12 +1,13 @@
 // Newline-delimited JSON-RPC 2.0 peer over a pair of streams (ACP stdio).
 import type { Readable, Writable } from "node:stream";
 import { createInterface } from "node:readline";
+import { AgyError, rpcError } from "../language-model/agy-error.js";
 
 type Handler = (params: any) => unknown | Promise<unknown>;
 
 export class JsonRpcPeer {
   private nextId = 1;
-  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  private pending = new Map<number, { method: string; resolve: (v: any) => void; reject: (e: Error) => void }>();
   private requestHandlers = new Map<string, Handler>();
   private notificationHandlers = new Map<string, Handler>();
 
@@ -14,7 +15,7 @@ export class JsonRpcPeer {
   /** Called once when the connection closes (peer exited or a write failed). */
   onClose?: () => void;
 
-  constructor(input: Readable, private output: Writable, private log: (m: string) => void = () => {}) {
+  constructor(input: Readable, private output: Writable, private log: (m: string) => void = () => {}, private controlMs = 0) {
     createInterface({ input }).on("line", (line) => this.onLine(line));
     input.on("close", () => this.close());
     // A peer that died mid-write (EPIPE) must not become an uncaught error in
@@ -22,10 +23,10 @@ export class JsonRpcPeer {
     output.on("error", (e) => { this.log(`write failed: ${e.message}`); this.close(); });
   }
 
-  private close() {
+  close(error: Error = new AgyError("ACP_DISCONNECTED", "connection closed")) {
     if (this.closed) return;
     this.closed = true;
-    for (const p of this.pending.values()) p.reject(new Error("connection closed"));
+    for (const p of this.pending.values()) p.reject(error);
     this.pending.clear();
     this.onClose?.();
   }
@@ -33,12 +34,17 @@ export class JsonRpcPeer {
   onRequest(method: string, h: Handler) { this.requestHandlers.set(method, h); }
   onNotification(method: string, h: Handler) { this.notificationHandlers.set(method, h); }
 
-  request<T = any>(method: string, params: unknown): Promise<T> {
-    if (this.closed) return Promise.reject(new Error("connection closed"));
+  request<T = any>(method: string, params: unknown, timeout = method === "session/prompt" ? 0 : this.controlMs): Promise<T> {
+    if (this.closed) return Promise.reject(new AgyError("ACP_DISCONNECTED", "connection closed"));
     const id = this.nextId++;
-    const result = new Promise<T>((resolve, reject) => this.pending.set(id, { resolve, reject }));
+    const result = new Promise<T>((resolve, reject) => this.pending.set(id, { method, resolve, reject }));
     this.send({ jsonrpc: "2.0", id, method, params });
-    return result;
+    if (!timeout) return result;
+    const timer = setTimeout(() => {
+      this.pending.get(id)?.reject(new AgyError("TIMEOUT", `${method} exceeded ${timeout}ms`));
+      this.pending.delete(id);
+    }, timeout);
+    return result.finally(() => clearTimeout(timer));
   }
 
   notify(method: string, params: unknown) {
@@ -59,7 +65,7 @@ export class JsonRpcPeer {
       const p = this.pending.get(msg.id);
       if (!p) return;
       this.pending.delete(msg.id);
-      if (msg.error) p.reject(new Error(`${msg.error.code}: ${msg.error.message}`));
+      if (msg.error) p.reject(rpcError(msg.error, p.method));
       else p.resolve(msg.result);
       return;
     }

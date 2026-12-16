@@ -7,12 +7,14 @@
 import type { LanguageModelV3, LanguageModelV3CallOptions, SharedV3Warning } from "@ai-sdk/provider";
 import { createHash } from "node:crypto";
 import type { AgyHost } from "../agy/host.js";
-import type { EventQueue } from "../agy/session.js";
+import { sessionKey, type EventQueue } from "../agy/session.js";
 import { checkpoint, hashUser } from "../context/history.js";
 import { KIND_HEADER, VARIANT_HEADER } from "../context/instructions.js";
 import { toolSchemaSection } from "../tools/schema.js";
-import { toMcpResult, userBlocks } from "./messages.js";
+import { isToolMedia, userBlocks } from "./messages.js";
+import { toMcpResult } from "../tools/result.js";
 import { toStream } from "./stream.js";
+import { AgyError } from "./agy-error.js";
 
 const SESSION_HEADER = "x-opencode-session-id";
 // agy's own tool (enabled in agents/opencode-bridge.md) replaces OpenCode's
@@ -42,7 +44,9 @@ export class AgyLanguageModel implements LanguageModelV3 {
 
     const sessionID = options.headers?.[SESSION_HEADER];
     const { prompt } = options;
-    const last = prompt[prompt.length - 1];
+    const media = isToolMedia(prompt, prompt.length - 1);
+    const last = prompt.at(media ? -2 : -1);
+    const metrics = last?.role === "user" ? this.host.metrics() : undefined;
     const system = prompt.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
     const tools = (options.tools ?? [])
       .filter((t) => t.type === "function" && !AGY_OWNED_TOOLS.has(t.name))
@@ -51,27 +55,33 @@ export class AgyLanguageModel implements LanguageModelV3 {
     if (!tools.length) throw new Error("antigravity: primary requests require at least one function tool");
     if (!sessionID?.trim()) throw new Error("antigravity: missing OpenCode session ID");
     const cwd = await this.cwd(sessionID);
-    const key = createHash("sha256").update(JSON.stringify([sessionID, cwd])).digest("hex");
+    const key = sessionKey(sessionID, cwd);
     let s = this.host.sessions.get(key);
 
     let events: EventQueue;
     if (last?.role === "tool") {
-      if (!s?.events || !s.held.size) throw new Error("antigravity: no pending tool calls");
+      if (!s?.events || !s.held.size) throw new AgyError("TOOL_FAILED", "antigravity: no pending tool calls");
       // Continuation: hand OpenCode's tool results back to the held MCP calls.
       const results = new Map<string, ReturnType<typeof toMcpResult>>();
       for (const part of last.content) {
         if (part.type !== "tool-result") continue;
         const h = s.held.get(part.toolCallId);
         if (!h || h.name !== part.toolName || results.has(part.toolCallId)) {
-          throw new Error("antigravity: unexpected tool result");
+          throw new AgyError("TOOL_FAILED", "antigravity: unexpected tool result");
         }
-        results.set(part.toolCallId, toMcpResult(part.output));
+        const result = toMcpResult(part.output, part.providerOptions?.antigravity);
+        results.set(part.toolCallId, result);
       }
-      if (!results.size) throw new Error("antigravity: missing tool result");
+      if (!results.size) throw new AgyError("TOOL_FAILED", "antigravity: missing tool result");
+      if (media) {
+        const result = [...results.values()].at(-1)!;
+        result.content.push(...userBlocks(prompt.at(-1)).slice(1));
+      }
       for (const [id, result] of results) {
         s.held.get(id)!.resolve(result);
         s.held.delete(id);
       }
+      s.activity?.();
       events = s.events;
     } else {
       if (last?.role !== "user") throw new Error("antigravity: expected a user message or pending tool result");
@@ -82,7 +92,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
       const legacyKey = createHash("sha256").update(JSON.stringify([sessionID, cwd, this.model])).digest("hex");
       const cfg = { tools, system: fullSystem, cwd, sig, legacyKey };
 
-      const prior = prompt.slice(0, -1).filter((m) => m.role !== "system");
+      const prior = prompt.slice(0, -1).filter((m, i) => m.role !== "system" && !isToolMedia(prompt, i));
       // OpenCode sends a user message only after its loop for this session has
       // stopped, so calls still held here will never get results (e.g. the tool
       // step failed). Waiting for them would hold the session lease forever.
@@ -90,10 +100,10 @@ export class AgyLanguageModel implements LanguageModelV3 {
         this.host.log(`session ${key}: new user message with ${s.held.size} abandoned tool calls; cancelling the previous turn`);
         this.host.cancel(s);
       }
-      const release = await this.host.acquire(key, options.abortSignal);
+      const release = await this.host.acquire(key, cwd, options.abortSignal);
       try {
         options.abortSignal?.throwIfAborted();
-        const { session, history } = await this.host.ensureSession(key, cfg, prior);
+        const { session, history, groups } = await this.host.ensureSession(key, cfg, prior, metrics);
         s = session;
         const blocks = userBlocks(last);
         if (history.kind !== "continue" && history.missed.length) {
@@ -104,8 +114,9 @@ export class AgyLanguageModel implements LanguageModelV3 {
         await this.host.setModel(s, this.model, variant && variant !== "default" ? variant : this.thought);
         options.abortSignal?.throwIfAborted();
         const seen = [...prior.filter(m => m.role === "user").map(hashUser), hashUser(last)];
-        events = this.host.prompt(s, blocks, seen, release);
+        events = this.host.prompt(s, blocks, seen, groups, release, metrics);
       } catch (error) {
+        metrics?.finish(options.abortSignal?.aborted ? "cancelled" : "error");
         if (s) this.host.touch(s);
         release();
         throw error;

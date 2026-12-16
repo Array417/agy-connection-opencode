@@ -1,5 +1,12 @@
 import type { JsonRpcPeer } from "./jsonrpc.js";
 import type { McpServer } from "../tools/server.js";
+import { AgyError } from "../language-model/agy-error.js";
+import { createHash } from "node:crypto";
+import type { TurnMetrics } from "../metrics/collector.js";
+
+export function sessionKey(id: string, cwd: string) {
+  return createHash("sha256").update(JSON.stringify([id, cwd])).digest("hex");
+}
 
 export type TurnEvent =
   | { type: "text"; delta: string }
@@ -49,6 +56,10 @@ export interface Session extends Registration {
   /** MCP calls handed to OpenCode, waiting for tool results. */
   held: Map<string, { name: string; resolve: (r: unknown) => void }>;
   idleTimer?: NodeJS.Timeout;
+  activity?: () => void;
+  metrics?: TurnMetrics;
+  background?: boolean;
+  fingerprints?: string[];
   /** Armed by cancel(): kills agy if the turn hasn't ended by then. */
   cancelTimer?: NodeJS.Timeout;
   /** Set by cancel() so a pending compaction doesn't go on to send the prompt. */
@@ -56,6 +67,7 @@ export interface Session extends Registration {
   /** agy's last reported context occupancy (usage_update.used) after a normal turn. */
   contextUsed?: number;
   contextSize?: number;
+  contextModel?: string;
   /** True while our own /compact turn runs; its updates are not shown or counted. */
   compacting?: boolean;
   /** Abort listeners of this turn's steps; removed when the turn ends. */
@@ -71,12 +83,13 @@ export interface SessionConfig {
   sig: string;
 }
 
-export type ResumeState = Pick<Session, "acpId" | "contextUsed" | "contextSize"> & { seen?: string[] };
+export type ResumeState = Pick<Session, "acpId" | "contextUsed" | "contextSize" | "contextModel" | "fingerprints"> & { seen?: string[] };
 
 export async function openSession(
   acp: JsonRpcPeer, mcp: McpServer, key: string, cfg: SessionConfig,
   known: ResumeState | undefined,
   log: (message: string) => void,
+  metrics?: TurnMetrics,
 ): Promise<Session> {
   const { registration, params } = mcp.register(key, cfg);
   const toolNames = new Set(cfg.tools.map(t => t.name));
@@ -88,12 +101,15 @@ export async function openSession(
       await acp.request("session/resume", { sessionId: known.acpId, ...params });
       resumed = true;
     } catch (e: any) {
+      if (e instanceof AgyError && e.code !== "SESSION_FAILED") throw e;
       log(`resume ${known.acpId} failed (${e?.message}); starting new session`);
     }
     if (resumed) {
-      log(`session ${key} resumed acp ${known.acpId} in ${(performance.now() - started).toFixed(2)}ms`);
+      const elapsed = performance.now() - started;
+      if (metrics) metrics.resumeMs = elapsed;
+      log(`session ${key} resumed acp ${known.acpId} in ${elapsed.toFixed(2)}ms`);
       const { acpId, seen, contextUsed, contextSize } = known;
-      return { ...base, acpId, seen: seen ?? [], contextUsed, contextSize };
+      return { ...base, acpId, seen: seen ?? [], contextUsed, contextSize, contextModel: known.contextModel, fingerprints: known.fingerprints };
     }
   }
   const res = await acp.request("session/new", params);

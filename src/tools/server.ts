@@ -70,8 +70,10 @@ export class McpServer {
     if (!s.events) throw new Error("no active turn for this session");
     if (s.cancelled || s.compacting || !s.toolNames.has(p.name)) throw new Error("tool unavailable for this turn");
     const id = `agy_${Date.now().toString(36)}_${callSeq++}`;
+    const returned = s.metrics?.tool();
     return new Promise((resolve) => {
-      s.held.set(id, { name: p.name, resolve });
+      s.held.set(id, { name: p.name, resolve: result => { returned?.(); resolve(result); } });
+      s.activity?.();
       s.events!.push({ type: "tool-call", id, name: p.name, input: p.arguments });
     });
   }

@@ -93,6 +93,7 @@ async function prompt(params) {
   cancelled.delete(id);
 
   if (last === "FAIL_PROMPT") throw new Error("prompt rejected");
+  if (last === "RATE_LIMIT") throw { code: 429, message: "rate limited", data: { resetAt: "2030-01-01T00:00:00Z" } };
   if (last === "HANG") return new Promise(() => {});
   if (last === "SLOW") await new Promise((resolve) => setTimeout(resolve, 300));
   if (last === "/compact") {
@@ -137,7 +138,8 @@ async function prompt(params) {
     else {
       const r = await s.mcp.call("tools/call", { name: tool, arguments: args });
       if (cancelled.has(id)) return { stopReason: "cancelled" };
-      reply = `RESULT:${r.result?.content?.map((c) => c.text).join("") ?? JSON.stringify(r.error)}`;
+      reply = tool === "inspect-result" ? JSON.stringify(r.result)
+        : `RESULT:${r.result?.content?.map((c) => c.text).join("") ?? JSON.stringify(r.error)}`;
     }
   } else if (last.startsWith("Call lookup twice ")) {
     const call = async (name, args) => {
@@ -212,8 +214,9 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (m.method === undefined) { pending.get(m.id)?.(m.result); pending.delete(m.id); return; }
   if (m.method === "session/cancel") { cancelled.add(m.params.sessionId); return; }
   const h = handlers[m.method];
+  if (process.env.FAKE_STALL === m.method) return;
   if (!h) { if (m.id !== undefined) out({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: m.method } }); return; }
   try { out({ jsonrpc: "2.0", id: m.id, result: (await h(m.params)) ?? null }); }
-  catch (e) { out({ jsonrpc: "2.0", id: m.id, error: { code: e.code ?? -32603, message: e.message ?? String(e) } }); }
+  catch (e) { out({ jsonrpc: "2.0", id: m.id, error: { code: e.code ?? -32603, message: e.message ?? String(e), data: e.data } }); }
 });
 process.stdin.on("close", () => process.exit(0));

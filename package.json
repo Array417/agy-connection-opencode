@@ -5,7 +5,11 @@
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc",
-    "test": "node test/unit.mjs && node test/fake.mjs",
+    "test": "node test/unit.mjs && node test/fake.mjs && node test/roadmap.mjs && node test/replay.mjs",
+    "health": "node dist/agy/health.js",
+    "metrics": "node dist/metrics/report.js",
+    "record": "node test/record.mjs",
+    "replay": "node test/replay.mjs",
     "test:prompt": "node test/prompt-sim.mjs",
     "benchmark": "node test/benchmark.mjs",
     "test:live": "node test/smoke.mjs && node test/features.mjs && node test/live-compact.mjs && node test/live-switch.mjs"

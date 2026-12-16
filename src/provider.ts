@@ -2,6 +2,7 @@
 import { appendFileSync } from "node:fs";
 import { AgyHost, type AgyOptions } from "./agy/host.js";
 import { AgyLanguageModel } from "./language-model/model.js";
+import { attach } from "./agy/lifecycle.js";
 
 export interface AntigravitySettings extends AgyOptions {
   /** Append debug logs to this file. Also settable with AGY_BRIDGE_LOG. */
@@ -14,13 +15,15 @@ export interface AntigravitySettings extends AgyOptions {
 // one view of each session.
 const hosts = new Map<string, AgyHost>();
 
-export function createAntigravity(settings: AntigravitySettings = {}) {
+export function createAntigravity(settings: AntigravitySettings = {}, pluginDirectory?: string) {
   const logFile = settings.logFile ?? process.env.AGY_BRIDGE_LOG;
   const log = settings.log ?? (logFile ? (m: string) => appendFileSync(logFile, `${new Date().toISOString()} ${m}\n`) : undefined);
   const { log: _l, resolveCwd, ...rest } = settings;
-  const hostKey = JSON.stringify(rest);
-  let host = hosts.get(hostKey);
-  if (!host) hosts.set(hostKey, (host = new AgyHost({ agent: "opencode-bridge", ...rest, log })));
+  const config = { agent: "opencode-bridge", ...rest, logFile, log };
+  const lease = pluginDirectory == null ? undefined : attach(pluginDirectory, config);
+  const hostKey = JSON.stringify(config);
+  const host = lease?.host ?? hosts.get(hostKey) ?? new AgyHost(config);
+  if (!lease) hosts.set(hostKey, host);
   const cwd = async (sessionID: string) => {
     const dir = resolveCwd ? await resolveCwd(sessionID) : settings.cwd ?? process.cwd();
     if (!dir?.trim()) throw new Error("antigravity: cannot resolve session directory");
@@ -35,7 +38,13 @@ export function createAntigravity(settings: AntigravitySettings = {}) {
     textEmbeddingModel: () => { throw new Error("antigravity: embeddings not supported"); },
     embeddingModel: () => { throw new Error("antigravity: embeddings not supported"); },
     imageModel: () => { throw new Error("antigravity: images not supported"); },
-    /** Stops the agy process (plugin unload). It starts again on the next turn. */
-    shutdown: () => host.shutdown(),
+    idle: (id: string, background: boolean, child: boolean) => host.idle(id, background, child),
+    remove: (id: string) => host.remove(id),
+    contextWindow: (model: string) => host.windows.get(model),
+    onWindowChange(callback: () => void) {
+      host.windowListeners.add(callback);
+      return () => host.windowListeners.delete(callback);
+    },
+    shutdown: lease?.release ?? (() => host.shutdown()),
   });
 }

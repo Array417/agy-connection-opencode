@@ -44,7 +44,7 @@ export default Plugin.define({
         const dir = info?.location?.directory;
         return dir ? (info.subpath ? join(dir, info.subpath) : dir) : undefined;
       },
-    });
+    }, ctx.location.directory);
 
     // Model list: cached `agy models` output (or a built-in copy) right away,
     // refreshed in the background when missing or older than a day.
@@ -54,7 +54,7 @@ export default Plugin.define({
     const catalog = await ctx.provider.transform((editor) => {
       editor.add({
         info: { id: providerID, name: options.name ?? "Antigravity (agy)", activation: "enabled", package: PROVIDER_PACKAGE } as any,
-        models: group(models).map((m) => toModelInfo(providerID, m)) as any,
+        models: group(models).map((m) => toModelInfo(providerID, m, provider.contextWindow(m.id))) as any,
       });
     });
     // Show agy in /connect. "external" stores no secret: agy keeps its own
@@ -105,9 +105,26 @@ export default Plugin.define({
       websearch,
       sdk,
       language,
+      await ctx.session.hook("experimental.idle", async event => {
+        const background = event.background.length > 0;
+        const info = background ? undefined : await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined);
+        await provider.idle(event.sessionID, background, !!info?.parentID);
+      }),
       await ctx.session.hook("context", async (event) => {
         const agent = await ctx.agent.get({ agentID: event.agent }).catch(() => undefined);
         if (agent) event.system = agySystem(event.system, agent.data.system);
+        // The SDK conversion may flatten an error result to an ordinary text block.
+        event.messages = event.messages.map(message => {
+          if (message.role !== "tool" && message.role !== "assistant") return message;
+          const content = message.content.map(part => {
+            if (part.type !== "tool-result" || part.result.type !== "error") return part;
+            const toolAborted = (part.result.value as any)?.error?.type === "aborted";
+            const meta = part.native ?? part.providerMetadata ?? {};
+            const flags = { ...meta.antigravity, toolError: true, toolAborted };
+            return { ...part, native: { ...meta, antigravity: flags } };
+          });
+          return { ...message, content } as typeof message;
+        });
       }, scope),
 
       await ctx.session.hook("title", async (event) => {
@@ -139,7 +156,17 @@ export default Plugin.define({
       }, scope),
     ];
 
+    const off = provider.onWindowChange(() => void ctx.provider.reload().catch(console.warn));
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
+      for await (const event of ctx.event.subscribe({ types: ["session.deleted"], signal })) {
+        await provider.remove(event.data.sessionID).catch(console.warn);
+      }
+    })().catch(error => { if (!signal.aborted) console.warn("antigravity: session events unavailable", error); });
     return async () => {
+      controller.abort();
+      off();
       await Promise.all(registrations.map((r) => r.dispose().catch(() => undefined)));
       await provider.shutdown().catch(() => undefined);
     };

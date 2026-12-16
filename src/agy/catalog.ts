@@ -82,7 +82,7 @@ export function writeCache(file: string, models: AgyModel[]) {
 export const isStale = (savedAt: number) => Date.now() - savedAt > MAX_AGE_MS;
 
 /** OpenCode Model.Info for one base model. */
-export function toModelInfo(providerID: string, m: CatalogModel) {
+export function toModelInfo(providerID: string, m: CatalogModel, context = 0) {
   return {
     id: m.id,
     modelID: m.id,
@@ -95,8 +95,7 @@ export function toModelInfo(providerID: string, m: CatalogModel) {
     cost: [], // subscription quota, no per-token price
     status: "active",
     enabled: true,
-    // Context 0 = unknown: agy manages (and compacts) its own context; the
-    // per-turn usage agy reports is summed over its internal calls.
-    limit: { context: 0, output: OUTPUT_LIMIT },
+    // Only usage_update.size reports the window; turn usage sums internal calls.
+    limit: { context, output: OUTPUT_LIMIT },
   };
 }

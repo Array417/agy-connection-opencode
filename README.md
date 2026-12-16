@@ -1,5 +1,7 @@
 # opencode-antigravity-acp
 
+[開發路線圖及驗收範圍](ROADMAP.md)
+
 這個 OpenCode 供應商外掛透過官方 Antigravity CLI（`agy acp`）執行模型，運作方式與 OpenCode 的 Claude Agent 供應商呼叫 `claude` 相同。
 
 - 使用 agy 自己的登入機制。橋接程式完全交由 agy 管理登入權杖。
@@ -21,6 +23,7 @@
 | `src/language-model/` | 轉換訊息、工具結果、串流事件及用量 |
 | `src/context/` | 篩選系統指令、比對對話歷史及建立檢查點 |
 | `src/tools/` | 管理 MCP 伺服器、stdio 轉接、權限及工具結構描述 |
+| `src/metrics/` | 選用的本機回合統計及百分位報表 |
 
 ## 安裝與設定
 
@@ -41,6 +44,32 @@ mkdir -p ~/.gemini/config/agents && cp agents/opencode-bridge.md agents/opencode
 ```
 
 可用選項包括 `providerID`（預設為 `antigravity`）、`name`、`agyPath`、`appDataDir`、`idleMs`、`stateFile`、`nodePath`、`logFile`、`compactAt`（預設為 `400000`，設為 `0` 可關閉）、`cancelGraceMs`（預設為 `10000`）及 `searchModel`（預設為 `gemini-4-neon:low`，設為 `false` 可停用搜尋供應商）。
+
+### 健康檢查、逾時及錯誤
+
+建置後執行 `npm run health`（或 `npm run health -- /path/to/agy`）。依序檢查 Node、CLI 版本、登入狀態、兩個代理檔的名稱、模型清單和 ACP 初始化。使用本機預設設定，不讀取 OpenCode 外掛設定，不建立模型回合；模型清單及登入狀態可能需要連線。
+
+下列外掛 `options` 以毫秒為單位，`0` 停用對應計時器。
+
+| 選項 | 預設 | 適用範圍 |
+| --- | ---: | --- |
+| `startupTimeoutMs` | 30000 | 主代理 ACP `initialize` |
+| `requestTimeoutMs` | 60000 | 每次建立、恢復、設定及關閉會話的控制請求 |
+| `streamTimeoutMs` | 300000 | 主回合或壓縮連續沒有 ACP 更新的時間。等候 OpenCode 工具結果（包括授權）期間暫停 |
+
+串流停滯會觸發下文的取消機制。錯誤訊息帶有分類，例如 `CLI_NOT_FOUND`、`CLI_INCOMPATIBLE`、`AUTH_REQUIRED`、`TIMEOUT`、`QUOTA_EXCEEDED`、`RATE_LIMITED`、`SERVICE_OVERLOADED`。速率及配額分類取決於上游錯誤內容，只有收到可解析的 `resetAt` 或 `resetsAt` 日期字串才附加重設時間。橋接程式不自動重送回合。
+
+### 被動效能統計
+
+預設停用。在外掛 `options` 加上 `"metricsFile": "/absolute/path/metrics.jsonl"`，使用已存在、可寫入的私有目錄，與 `logFile` 分開。日常使用後執行：
+
+```sh
+npm run metrics -- /absolute/path/metrics.jsonl
+```
+
+每個主回合寫入一行 JSON；不另發模型請求，不寫提示詞、工具名稱、參數、回應、憑證或會話 ID。報表列出回合數、保溫比例、錯誤率、輸入與輸出用量、快取命中率、平均耗時、P50 及 P95。記錄只追加，可在外掛停止時自行封存。
+
+`cold` 是尚未啟動程序，`new` 是在已有程序另開會話，`warm` 是沿用會話，`resume` 是恢復會話，`setup` 是尚未完成準備。TTFT 從供應商接到請求量至首個文字片段。工具耗時從 MCP 呼叫到結果交回，再量至下一次文字、推理或工具活動，包含等候操作及授權；不同於固定測試工具的 benchmark。
 
 ### 網頁搜尋
 
@@ -98,8 +127,10 @@ agy 目前沒有公開記載的記憶停用設定。`disableMemory` 和 `disable
 - 同一對話的回合會依序執行，直到 ACP 提示詞請求完成，等候工具的時間也包括在內。工具結果會用來繼續原來的回合，其他會話可獨立執行。如果 agy 還在等候工具結果時收到新的使用者訊息，代表 OpenCode 已放棄這些呼叫，例如工具步驟失敗。橋接程式會取消舊回合，讓新回合繼續。
 - 若選擇模型或推理強度時出錯，回合會在傳送提示詞前停止，下次請求可重試。只有成功完成且未被取消的回應才會推進歷史紀錄的雜湊值。寫入狀態時會先使用私有暫存檔，再以原子方式重新命名。若狀態檔不是有效的 JSON，會移到 `sessions.json.corrupt-<time>`，相關會話會重新開始。兩個 OpenCode 程序若共用同一個狀態檔，可能互相覆寫最新的對應關係，受影響的會話會重新開始。
 - agy 會以 `--disable-telemetry` 啟動。使用條款要求啟用遙測的模型可能拒絕透過橋接程式執行，Antigravity 條款點名了 Anthropic Fable 5 / 5.1。
-- 設定相同的供應商實例會共用一個 `agy acp` 主程序。該程序有獨立的程序群組，外掛卸載或 OpenCode 結束時會停止整個群組。
+- 當 `experimental.idle` 回報子代理已閒置且沒有背景工作，會提前關閉該 ACP 會話並保留恢復映射。`session.deleted` 則會關閉會話並清除對應的橋接映射，不刪除 agy 保存的原生檔案。
+- 相同工作目錄及設定的外掛實例會共用 `agy acp`。最後一個外掛實例卸載後，如仍有閒置會話，會保留程序 3 秒供同一 JavaScript 環境的相容外掛接手。重啟整個 OpenCode 服務仍需恢復會話。
 - 圖片以 ACP `image` 傳送，文字檔案以內嵌 `resource` 傳送，其他附件以 `blob` 傳送。
+- MCP 工具可回傳圖片、內嵌文件及資源連結，亦支援 OpenCode 隨工具結果附加的媒體訊息。橋接程式不下載 URL；實際可讀格式由 agy 及模型決定。工具失敗、拒絕及中止會以 `isError` 回傳。
 
 ### 取消回合
 
@@ -113,7 +144,7 @@ agy 目前沒有公開記載的記憶停用設定。`disableMemory` 和 `disable
 
 ### 主動壓縮上下文
 
-agy 透過 `usage_update.used` 回報上下文佔用量。觸發門檻取 `compactAt`（預設 400,000）和所回報的上下文視窗大小（`usage_update.size`）的 80% 之中的較低值。切換模型時，橋接程式優先使用先前記錄的目標模型視窗大小。若沒有記錄，則使用該會話最後回報的視窗大小。
+agy 透過 `usage_update.used` 回報上下文佔用量。觸發門檻取 `compactAt`（預設 400,000）和模型視窗大小（`usage_update.size`）的 80% 之中的較低值。收到有效的新視窗大小時，會更新 OpenCode 模型清單。未取得目標模型的視窗時只用 `compactAt`，不套用其他模型的視窗或回合累計用量。
 
 達到門檻時，下一回合會先執行 agy 的 `/compact`，並在簡短的推理區塊顯示進度，例如「Compacting agy's context: 412k tokens ≥ compactAt 400k… done in 11.8s.」。agy 會保留已掌握的資訊。壓縮後的佔用量要到下一個正常回合才會回報。壓縮只能在回合之間執行。使用 `compactAt: 0` 即可停用。
 
@@ -129,6 +160,8 @@ OpenCode 的輔助請求由外掛（`dist/plugin.js`）處理。
 串流與非串流請求都需要 `x-agy-bridge-kind: primary`、非空白的 `x-opencode-session-id`，以及至少一個函式工具。類型標頭僅用於區分請求類型。
 
 ## 對話歷史與模型切換
+
+除了使用者訊息雜湊，橋接程式會在成功回合後保存該次請求所帶歷史的群組指紋，涵蓋已出現在歷史中的助理文字、檔案、工具呼叫及結果，不包括推理。新產生的回應要到下一次收到 OpenCode 歷史時才有完整群組可比對。舊映射沒有指紋時先沿用使用者訊息雜湊。
 
 所有 agy 模型與推理強度都共用同一對話的工作程序和 agy 原生歷史紀錄。切換模型時會使用 `session/set_config_option`，並直接接續現有對話。
 
@@ -164,6 +197,9 @@ OpenCode 的輔助請求由外掛（`dist/plugin.js`）處理。
 Tool Round Trip 每批一行，從收到該批首個工具呼叫起計。`returnMs` 量至測試工具結果交回橋接層並取得接續串流；`roundTripMs` 量至接續串流首次出現文字、推理或下一個工具呼叫，包含等待模型繼續回應的時間。測試直接呼叫供應商，不包含 OpenCode UI、人工審批或真實檔案操作。
 
 ### 其他測試
+
+- `npm run record` 使用模擬 ACP 產生 `test/fixtures/recordings/text.jsonl`。`npm run record -- --live` 才會用真實 Gemini 執行一次固定文字回合，消耗配額並寫入 `live-text.jsonl`。只重建允許的事件欄位，文字以 `sample` 代替，略過推理及原始請求。
+- `npm run replay` 以離線程序把上述文字回合重播給供應商，檢查 RPC 次序和最終輸出。`npm test` 包括重播及 `test/roadmap.mjs` 的生命週期、逾時、指紋、媒體、錯誤及統計檢查。
 
 - `npm run test:prompt` 在建置後執行，使用已安裝的 OpenCode CLI 和模擬 agy，在預設代理和自訂代理下比較過濾前後的 `systemPrompt.append`。測試使用合成指令，確認專案規則、自訂角色和 MCP 工具結構描述均有保留。測試期間無需呼叫模型，路徑和 ID 會統一格式。若要用 Gemini 2.5 Flash 和 3.5 Flash 計算相同提示詞的 token 數，請在 Python 環境安裝 `google-genai[local-tokenizer-transformers]`，再執行 `TOKENIZER_PYTHON=/path/to/python npm run test:prompt`。較精簡的 `google-genai[local-tokenizer]` 不含 Transformers，只支援 2.5 Flash。Tokenizer 檔案會在首次使用時下載。這些數字僅供比較提示詞長度，無法反映 Gemini 4 的實際用量、配額節省或回答品質。
 - `node test/live-switch.mjs` 會依序使用 Gemini Neon → Claude Sonnet → Gemini Neon 執行三個真實回合，確認模型在未重播歷史紀錄時仍能記住兩個隨機代碼。此測試會消耗配額。

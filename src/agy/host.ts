@@ -6,9 +6,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { JsonRpcPeer } from "./jsonrpc.js";
 import { DEFAULT_APP_DATA_DIR, killGroup, spawnAgy } from "./process.js";
-import { EventQueue, openSession, type Session, type SessionConfig } from "./session.js";
+import { EventQueue, openSession, sessionKey, type Session, type SessionConfig } from "./session.js";
 import { SessionStore } from "./store.js";
-import { plan, type Msg } from "../context/history.js";
+import { hashUser, isCompactionSummary, plan, type Msg } from "../context/history.js";
+import { fingerprints } from "../context/fingerprint.js";
+import { AgyError, spawnError } from "../language-model/agy-error.js";
+import { TurnMetrics } from "../metrics/collector.js";
 import { McpServer } from "../tools/server.js";
 import { permissionResponse } from "../tools/permissions.js";
 
@@ -27,6 +30,10 @@ export interface AgyOptions {
   appDataDir?: string | false;
   /** Close an ACP session after this long without a turn (default 30 min). It is resumed on next use. */
   idleMs?: number;
+  startupTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  streamTimeoutMs?: number;
+  metricsFile?: string;
   /** JSON file mapping OpenCode session ids to agy session ids, so sessions survive restarts. */
   stateFile?: string;
   /**
@@ -51,7 +58,10 @@ export class AgyHost {
   readonly sessions = new Map<string, Session>();
   private byAcpId = new Map<string, Session>();
   private turns = new Map<string, Promise<void>>();
-  private windows = new Map<string, number>();
+  readonly windows = new Map<string, number>();
+  readonly windowListeners = new Set<() => void>();
+  private turnDirectories = new Map<string, string>();
+  private removed = new Set<string>();
   private store: SessionStore;
   private mcp: McpServer;
 
@@ -62,15 +72,43 @@ export class AgyHost {
 
   log = (m: string) => { this.opts.log?.(m); };
 
+  metrics() { return this.opts.metricsFile ? new TurnMetrics(this.opts.metricsFile) : undefined; }
+  get busy() { return this.turns.size > 0; }
+
+  async idle(id: string, background: boolean, child: boolean) {
+    for (const s of this.sessions.values()) {
+      if (s.key !== sessionKey(id, s.cwd)) continue;
+      s.background = background;
+      if (background || s.events || this.turns.has(s.key)) continue;
+      if (child) await this.close(s, "subagent finished");
+      else this.touch(s);
+    }
+  }
+
+  async remove(id: string) {
+    for (const [key, cwd] of this.turnDirectories) {
+      if (key === sessionKey(id, cwd)) this.removed.add(key);
+    }
+    const closing = [...this.sessions.values()].filter(s => s.key === sessionKey(id, s.cwd))
+      .map(s => this.close(s, "deleted"));
+    this.store.remove(id);
+    await Promise.all(closing);
+  }
+
   /** Hold the slot until ACP finishes, including time spent waiting for OpenCode tools. */
-  async acquire(key: string, signal?: AbortSignal) {
+  async acquire(key: string, cwd: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const previous = this.turns.get(key);
     let unlock!: () => void;
     const slot = new Promise<void>(resolve => { unlock = resolve; });
     this.turns.set(key, slot);
+    this.turnDirectories.set(key, cwd);
     const release = () => {
-      if (this.turns.get(key) === slot) this.turns.delete(key);
+      if (this.turns.get(key) === slot) {
+        this.turns.delete(key);
+        this.turnDirectories.delete(key);
+        this.removed.delete(key);
+      }
       unlock();
     };
     if (previous && signal) {
@@ -104,20 +142,31 @@ export class AgyHost {
     this.proc = proc;
     proc.stderr!.on("data", (d) => this.log(`[agy] ${String(d).trimEnd()}`));
     proc.on("exit", (code, signal) => this.processGone(proc, `agy acp exited (${code ?? signal})`));
-    this.acp = new JsonRpcPeer(proc.stdout!, proc.stdin!, (m) => this.log(m));
+    const peer = new JsonRpcPeer(proc.stdout!, proc.stdin!, this.log, this.opts.requestTimeoutMs ?? 60_000);
+    this.acp = peer;
+    proc.once("error", e => peer.close(spawnError(e)));
     // stdout closes before "exit" fires: forget the process right away so the
     // next turn starts a new one instead of writing to a dead connection.
     this.acp.onClose = () => this.processGone(proc, "agy acp connection closed");
     this.acp.onNotification("session/update", (p) => this.onUpdate(p));
-    this.acp.onRequest("session/request_permission", (p) => permissionResponse(this.byAcpId.get(p?.sessionId), p, this.log));
+    this.acp.onRequest("session/request_permission", (p) => {
+      const session = this.byAcpId.get(p?.sessionId);
+      session?.activity?.();
+      return permissionResponse(session, p, this.log);
+    });
 
-    const init = await this.acp.request("initialize", {
+    const init = await peer.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    }, this.opts.startupTimeoutMs ?? 30_000).catch(error => {
+      if (this.proc === proc) this.stopProcess();
+      peer.close();
+      throw error;
     });
     if (init?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append !== true) {
       this.stopProcess();
-      throw new Error("antigravity: agy acp does not advertise systemPrompt.append support");
+      peer.close();
+      throw new AgyError("CLI_INCOMPATIBLE", "agy acp does not advertise systemPrompt.append support; update agy.");
     }
   }
 
@@ -132,25 +181,37 @@ export class AgyHost {
    * Check history before resuming so an edit doesn't restore a session just to discard it.
    * A new session starts with `seen = []`.
    */
-  async ensureSession(key: string, cfg: SessionConfig, prior: Msg[]) {
+  async ensureSession(key: string, cfg: SessionConfig, prior: Msg[], metrics?: TurnMetrics) {
+    const cold = !this.ready;
     await this.start();
+    if (this.removed.has(key)) throw new AgyError("SESSION_FAILED", "Session deleted");
     const live = this.sessions.get(key);
     const known = live ?? this.store.lookup(key, cfg.legacyKey);
-    const history = plan(prior, known?.seen ?? []);
+    const groups = fingerprints(prior);
+    const changed = known?.fingerprints?.some((hash, i) => groups[i] !== hash);
+    const compacted = changed && prior.some(m => isCompactionSummary(m) && !known?.seen?.includes(hashUser(m)));
+    const history = changed && !compacted
+      ? { kind: "restart" as const, missed: prior } : plan(prior, known?.seen ?? []);
     const forceNew = history.kind === "restart";
     if (live && live.sig === cfg.sig && !forceNew) {
       clearTimeout(live.idleTimer);
-      return { session: live, history };
+      if (metrics) metrics.mode = "warm";
+      return { session: live, history, groups };
     }
 
     if (live) await this.close(live, forceNew ? "history diverged" : "config changed");
-    const s = await openSession(this.acp!, this.mcp, key, cfg, forceNew ? undefined : known, this.log);
-    this.store.setSeen(s, s.seen);
+    const s = await openSession(this.acp!, this.mcp, key, cfg, forceNew ? undefined : known, this.log, metrics);
+    if (this.removed.has(key)) {
+      await this.close(s, "deleted during setup");
+      throw new AgyError("SESSION_FAILED", "Session deleted");
+    }
+    if (metrics) metrics.mode = metrics.resumeMs != null ? "resume" : cold ? "cold" : "new";
+    this.store.setSeen(s, s.seen, cfg.legacyKey);
     this.sessions.set(key, s);
     this.byAcpId.set(s.acpId, s);
     // A failed resume falls back to a blank session that needs the prior messages.
     const fallback = known && !forceNew && s.acpId !== known.acpId;
-    return { session: s, history: fallback ? plan(prior, []) : history };
+    return { session: s, history: fallback ? plan(prior, []) : history, groups };
   }
 
   /** Closes the ACP session (frees agy + the MCP shim). It stays resumable. */
@@ -170,7 +231,7 @@ export class AgyHost {
     const ms = this.opts.idleMs ?? 30 * 60_000;
     s.idleTimer = setTimeout(() => {
       // Don't close while OpenCode is running our tools or a turn is streaming.
-      if (this.turns.has(s.key) || s.events) return this.touch(s);
+      if (this.turns.has(s.key) || s.events || s.background) return this.touch(s);
       void this.close(s, "idle");
     }, ms);
     s.idleTimer.unref();
@@ -180,14 +241,15 @@ export class AgyHost {
     const configure = async (configId: string, value: string) => {
       const result = await this.acp!.request("session/set_config_option", { sessionId: s.acpId, configId, value });
       const actual = result?.configOptions?.find((c: any) => c.id === configId)?.currentValue;
-      if (actual != null && actual !== value) throw new Error(`agy selected ${configId} ${actual} instead of ${value}`);
+      if (actual != null && actual !== value) throw new AgyError("MODEL_UNAVAILABLE", `agy selected ${configId} ${actual} instead of ${value}`);
     };
     if (s.model !== model) {
       // A failed RPC may have changed the worker. Re-select explicitly on the next turn.
       s.model = s.thought = undefined;
       await configure("model", model);
       s.model = model;
-      s.contextSize = this.windows.get(model) ?? s.contextSize;
+      if (s.contextModel !== model) s.contextSize = this.windows.get(model);
+      s.contextModel = model;
     }
     if (thought && thought !== s.thought) {
       s.thought = undefined;
@@ -202,20 +264,46 @@ export class AgyHost {
    * or "error" event. Runs agy's /compact first when the session is over
    * `compactAt` (shown as a short reasoning block).
    */
-  prompt(s: Session, blocks: unknown[], seen: string[], release: () => void) {
+  prompt(s: Session, blocks: unknown[], seen: string[], groups: string[], release: () => void, metrics?: TurnMetrics) {
+    if (this.sessions.get(s.key) !== s) throw new AgyError("SESSION_FAILED", "Session closed during setup");
     clearTimeout(s.idleTimer);
     clearTimeout(s.cancelTimer);
     s.cancelled = false;
     const q = new EventQueue();
     s.events = q;
+    s.metrics = metrics;
+    metrics?.ready();
+    const limit = this.opts.streamTimeoutMs ?? 300_000;
+    let timer: NodeJS.Timeout | undefined;
+    let timeout: AgyError | undefined;
+    s.activity = () => {
+      clearTimeout(timer);
+      if (!limit || s.held.size || s.cancelled) return;
+      timer = setTimeout(() => {
+        timeout = new AgyError("TIMEOUT", `No ACP activity for ${limit}ms`);
+        q.push({ type: "error", error: timeout });
+        this.cancel(s);
+      }, limit);
+    };
+    s.activity();
     (async () => {
       await this.compactIfNeeded(s, q);
       if (s.cancelled) return { stopReason: "cancelled" };
       const result = await this.acp!.request("session/prompt", { sessionId: s.acpId, prompt: blocks });
-      if (!s.cancelled && result?.stopReason !== "cancelled") this.store.setSeen(s, seen);
+      if (!s.cancelled && result?.stopReason !== "cancelled") {
+        s.fingerprints = groups;
+        this.store.setSeen(s, seen);
+      }
       return result;
     })()
+      .then(result => {
+        metrics?.finish(timeout ? "error" : s.cancelled || result?.stopReason === "cancelled" ? "cancelled" : "ok", result?.usage);
+        return result;
+      })
       .finally(() => {
+        clearTimeout(timer);
+        s.activity = undefined;
+        s.metrics = undefined;
         s.events = undefined;
         for (const unwatch of s.aborts?.values() ?? []) unwatch();
         s.aborts?.clear();
@@ -224,7 +312,10 @@ export class AgyHost {
         release();
       })
       .then(r => q.push({ type: "end", stopReason: r?.stopReason ?? "end_turn", usage: r?.usage }))
-      .catch(error => q.push({ type: "error", error }));
+      .catch(error => {
+        metrics?.finish(s.cancelled && !timeout ? "cancelled" : "error");
+        q.push({ type: "error", error });
+      });
     return q;
   }
 
@@ -271,6 +362,7 @@ export class AgyHost {
     for (const h of s.held.values()) h.resolve({ content: [{ type: "text", text: "Cancelled by user." }], isError: true });
     s.held.clear();
     s.cancelled = true;
+    s.activity?.();
     this.acp?.notify("session/cancel", { sessionId: s.acpId });
     const q = s.events;
     if (!q || s.cancelTimer) return;
@@ -291,7 +383,7 @@ export class AgyHost {
       clearTimeout(s.cancelTimer);
       clearTimeout(s.idleTimer);
       for (const h of s.held.values()) h.resolve({ content: [{ type: "text", text: why }], isError: true });
-      s.events?.push({ type: "error", error: new Error(why) });
+      s.events?.push({ type: "error", error: new AgyError("ACP_DISCONNECTED", why) });
     }
     this.sessions.clear(); this.byAcpId.clear();
     this.proc = undefined;
@@ -327,16 +419,22 @@ export class AgyHost {
     const s = this.byAcpId.get(p?.sessionId);
     const u = p?.update;
     if (!s || !u) return;
+    s.activity?.();
     if (s.compacting) return; // our own /compact turn: not shown, its usage isn't occupancy
     if (u.sessionUpdate === "usage_update") {
       if (Number.isFinite(u.used) && u.used >= 0) s.contextUsed = u.used;
-      if (Number.isFinite(u.size) && u.size > 0) {
+      if (Number.isSafeInteger(u.size) && u.size > 0) {
         s.contextSize = u.size;
-        if (s.model) this.windows.set(s.model, u.size);
+        if (s.model && this.windows.get(s.model) !== u.size) {
+          this.windows.set(s.model, u.size);
+          for (const notify of this.windowListeners) notify();
+        }
       }
     }
     if (!s.events) return;
     const text = u.content?.type === "text" ? u.content.text : undefined;
+    if (text && (u.sessionUpdate === "agent_message_chunk" || u.sessionUpdate === "agent_thought_chunk"))
+      s.metrics?.output(u.sessionUpdate === "agent_message_chunk");
     if (u.sessionUpdate === "agent_message_chunk" && text) s.events.push({ type: "text", delta: text });
     else if (u.sessionUpdate === "agent_thought_chunk" && text) s.events.push({ type: "reasoning", delta: text });
     else if (u.sessionUpdate === "tool_call") this.log(`agy tool_call ${u.name ?? ""} ${u.title ?? ""}`);
