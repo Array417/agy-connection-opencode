@@ -8,6 +8,7 @@ import { JsonRpcPeer } from "./jsonrpc.js";
 import { DEFAULT_APP_DATA_DIR, killGroup, spawnAgy } from "./process.js";
 import { EventQueue, openSession, type Session, type SessionConfig } from "./session.js";
 import { SessionStore } from "./store.js";
+import { plan, type Msg } from "../context/history.js";
 import { McpServer } from "../tools/server.js";
 import { permissionResponse } from "../tools/permissions.js";
 
@@ -24,7 +25,7 @@ export interface AgyOptions {
    * `false` uses agy's default directory (~/.gemini/antigravity-cli).
    */
   appDataDir?: string | false;
-  /** Close an ACP session after this long without a turn (default 5 min). It is resumed on next use. */
+  /** Close an ACP session after this long without a turn (default 30 min). It is resumed on next use. */
   idleMs?: number;
   /** JSON file mapping OpenCode session ids to agy session ids, so sessions survive restarts. */
   stateFile?: string;
@@ -128,26 +129,28 @@ export class AgyHost {
    *  - known from the state file (restart / idle close): resume;
    *  - otherwise: new session.
    * Resume never replays history; agy keeps its own transcript.
-   * `forceNew` (history diverged, e.g. undo) skips reuse/resume.
+   * Check history before resuming so an edit doesn't restore a session just to discard it.
    * A new session starts with `seen = []`.
    */
-  async ensureSession(key: string, cfg: SessionConfig, forceNew = false): Promise<Session> {
+  async ensureSession(key: string, cfg: SessionConfig, prior: Msg[]) {
     await this.start();
     const live = this.sessions.get(key);
+    const known = live ?? this.store.lookup(key, cfg.legacyKey);
+    const history = plan(prior, known?.seen ?? []);
+    const forceNew = history.kind === "restart";
     if (live && live.sig === cfg.sig && !forceNew) {
       clearTimeout(live.idleTimer);
-      return live;
+      return { session: live, history };
     }
 
-    // On the first turn after upgrading, reuse the selected model's old session.
-    const stored = this.store.lookup(key, cfg.legacyKey);
-    const known = live ?? stored;
     if (live) await this.close(live, forceNew ? "history diverged" : "config changed");
     const s = await openSession(this.acp!, this.mcp, key, cfg, forceNew ? undefined : known, this.log);
     this.store.setSeen(s, s.seen);
     this.sessions.set(key, s);
     this.byAcpId.set(s.acpId, s);
-    return s;
+    // A failed resume falls back to a blank session that needs the prior messages.
+    const fallback = known && !forceNew && s.acpId !== known.acpId;
+    return { session: s, history: fallback ? plan(prior, []) : history };
   }
 
   /** Closes the ACP session (frees agy + the MCP shim). It stays resumable. */
@@ -164,7 +167,7 @@ export class AgyHost {
   touch(s: Session) {
     if (this.sessions.get(s.key) !== s) return;
     clearTimeout(s.idleTimer);
-    const ms = this.opts.idleMs ?? 5 * 60_000;
+    const ms = this.opts.idleMs ?? 30 * 60_000;
     s.idleTimer = setTimeout(() => {
       // Don't close while OpenCode is running our tools or a turn is streaming.
       if (this.turns.has(s.key) || s.events) return this.touch(s);

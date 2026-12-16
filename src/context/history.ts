@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
 
-type Msg = LanguageModelV3Prompt[number];
+export type Msg = LanguageModelV3Prompt[number];
 
 const RESULT_LIMIT = 4000;
 const TRANSCRIPT_LIMIT = 24000;

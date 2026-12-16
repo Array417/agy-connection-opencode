@@ -23,13 +23,13 @@ let results = 0;
 const ok = (name) => { results++; console.log(`PASS ${name}`); };
 
 /** One OpenCode turn: run tool calls locally until the model stops. */
-async function turn(lm, { key, history, system = "SYS-A", text, content, variant, signal }) {
+async function turn(lm, { key, history, system = "SYS-A", text, content, variant, signal, tools = [READ] }) {
   const prompt = [{ role: "system", content: system }, ...history, { role: "user", content: content ?? txt(text) }];
   const headers = { "x-opencode-session-id": key, [KIND_HEADER]: "primary", ...(variant ? { [VARIANT_HEADER]: variant } : {}) };
   let out = "", reasoning = "", calls = 0, finish, error;
   const usage = [];
   for (let step = 0; step < 5; step++) {
-    const { stream } = await lm.doStream({ prompt, tools: [READ], headers, abortSignal: signal });
+    const { stream } = await lm.doStream({ prompt, tools, headers, abortSignal: signal });
     const tcs = [];
     for await (const p of stream) {
       if (p.type === "text-delta") out += p.delta;
@@ -137,6 +137,44 @@ r = await turn(p2.languageModel("gemini-4-neon"), { key: "s1", history: edited, 
 assert.match(r.out, /SYS-B/);
 assert.ok(logs.some((l) => l.includes("config changed")));
 ok("agent switch resumes with new system prompt");
+
+{
+  const other = { ...READ, name: "inspect" };
+  const conversation = { key: "tool-order", history: [], text: "SYSTEM" };
+  const original = await turn(lm, { ...conversation, tools: [READ, other] });
+  const start = logs.length;
+  const reordered = await turn(lm, { ...conversation, tools: [other, READ] });
+  assert.equal(reordered.out, original.out);
+  assert.ok(!logs.slice(start).some(line => /close acp|resumed acp|new acp/.test(line)));
+  const removed = await turn(lm, conversation);
+  assert.doesNotMatch(removed.out, /### inspect/);
+  assert.ok(logs.slice(start).some(line => line.includes("config changed")));
+  ok("tool reordering stays warm but removed tools trigger reconfiguration");
+}
+
+{
+  const key = "offline-edit";
+  const history = [];
+  await turn(lm, { key, history, text: "OLD" });
+  await p1.shutdown();
+  const start = logs.length;
+  history[0].content = txt("NEW");
+  history.length = 1;
+  const rebuilt = await turn(lm, { key, history, text: "RECALL" });
+  assert.match(rebuilt.out, /NEW/);
+  assert.doesNotMatch(rebuilt.out, /OLD/);
+  assert.ok(!logs.slice(start).some(line => /resumed acp|resume .* failed/.test(line)));
+  ok("edited history after shutdown skips obsolete ACP resume");
+
+  await p1.shutdown();
+  const state = JSON.parse(readFileSync(base.stateFile, "utf8"));
+  state[keyFor(key, process.cwd())].acpId = "missing-session";
+  writeFileSync(base.stateFile, JSON.stringify(state));
+  const fallback = await turn(lm, { key, history, text: "RECALL" });
+  assert.ok(logs.some(line => line.includes("resume missing-session failed")));
+  assert.match(fallback.out, /conversation-checkpoint[\s\S]*NEW/);
+  ok("failed resume restores history into the new session");
+}
 
 // 8. Proactive compaction: over compactAt, agy's /compact runs before the turn.
 const p3 = providerWith({ compactAt: 60 });

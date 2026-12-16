@@ -8,7 +8,7 @@ import type { LanguageModelV3, LanguageModelV3CallOptions, SharedV3Warning } fro
 import { createHash } from "node:crypto";
 import type { AgyHost } from "../agy/host.js";
 import type { EventQueue } from "../agy/session.js";
-import { checkpoint, hashUser, plan } from "../context/history.js";
+import { checkpoint, hashUser } from "../context/history.js";
 import { KIND_HEADER, VARIANT_HEADER } from "../context/instructions.js";
 import { toolSchemaSection } from "../tools/schema.js";
 import { toMcpResult, userBlocks } from "./messages.js";
@@ -75,6 +75,8 @@ export class AgyLanguageModel implements LanguageModelV3 {
       events = s.events;
     } else {
       if (last?.role !== "user") throw new Error("antigravity: expected a user message or pending tool result");
+      // Discovery order can vary without changing the tools available to agy.
+      tools.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
       const fullSystem = [system, toolSchemaSection(tools)].filter(Boolean).join("\n\n");
       const sig = createHash("sha1").update(JSON.stringify([fullSystem, tools])).digest("hex").slice(0, 12);
       const legacyKey = createHash("sha256").update(JSON.stringify([sessionID, cwd, this.model])).digest("hex");
@@ -91,9 +93,8 @@ export class AgyLanguageModel implements LanguageModelV3 {
       const release = await this.host.acquire(key, options.abortSignal);
       try {
         options.abortSignal?.throwIfAborted();
-        s = await this.host.ensureSession(key, cfg);
-        const history = plan(prior, s.seen);
-        if (history.kind === "restart") s = await this.host.ensureSession(key, cfg, true);
+        const { session, history } = await this.host.ensureSession(key, cfg, prior);
+        s = session;
         const blocks = userBlocks(last);
         if (history.kind !== "continue" && history.missed.length) {
           blocks.unshift({ type: "text", text: checkpoint(history.missed) });
