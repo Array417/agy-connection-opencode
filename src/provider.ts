@@ -1,7 +1,7 @@
 // The plugin serves this provider through `aisdk` hooks and tags primary requests.
 import { appendFileSync } from "node:fs";
-import { AgyHost, type AgyOptions } from "./agy.js";
-import { AgyLanguageModel } from "./model.js";
+import { AgyHost, type AgyOptions } from "./agy/host.js";
+import { AgyLanguageModel } from "./language-model/model.js";
 
 export interface AntigravitySettings extends AgyOptions {
   /** Append debug logs to this file. Also settable with AGY_BRIDGE_LOG. */

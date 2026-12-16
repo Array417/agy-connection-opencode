@@ -2,7 +2,7 @@
 // doStream again with the results, until the model stops. Uses a little quota.
 import { readFileSync } from "node:fs";
 import { createAntigravity } from "../dist/index.js";
-import { KIND_HEADER } from "../dist/history.js";
+import { KIND_HEADER } from "../dist/context/instructions.js";
 
 const model = process.argv[2] ?? "gemini-4-neon:low";
 const provider = createAntigravity({ log: (m) => process.env.VERBOSE && console.error("  [log]", m) });

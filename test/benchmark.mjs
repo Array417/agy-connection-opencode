@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAntigravity } from "../dist/index.js";
-import { KIND_HEADER } from "../dist/history.js";
+import { KIND_HEADER } from "../dist/context/instructions.js";
 
 const marker = "COPPER-OTTER";
 const values = { a: "LILAC-HERON", b: "LEMON-IBIS" };

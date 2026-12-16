@@ -14,8 +14,9 @@ import { homedir } from "node:os";
 import { search } from "./search.js";
 import { createAntigravity, type AntigravitySettings } from "./provider.js";
 import { join } from "node:path";
-import { FALLBACK, group, isStale, readCache, runAgyModels, toModelInfo, writeCache, type AgyModel } from "./catalog.js";
-import { agySystem, COMPACTION_MARKER, KIND_HEADER, VARIANT_HEADER, transcript } from "./history.js";
+import { FALLBACK, group, isStale, readCache, runAgyModels, toModelInfo, writeCache, type AgyModel } from "./agy/catalog.js";
+import { agySystem, KIND_HEADER, VARIANT_HEADER } from "./context/instructions.js";
+import { COMPACTION_MARKER, transcript } from "./context/history.js";
 
 export const DEFAULT_PROVIDER_ID = "antigravity";
 const TITLE_MAX = 60;

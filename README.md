@@ -11,6 +11,17 @@
 - 外掛會保留 agy 原有的系統提示詞，並在只適用於此供應商的 `context` hook 中，濾除 OpenCode 的預設提示詞以及 `core/date` 和 `core/environment`。自訂角色、`AGENTS.md`、技能、MCP 指令及其他來源會按原有次序保留。若來源中繼資料缺失或與內容不符，則會保留指令文字。
 - 外掛透過 ACP 的 `_meta.antigravity.systemPrompt.append` 附加其餘指令與 MCP 工具結構描述（否則 agy 會嘗試使用 `read_file` 從磁碟讀取）。啟動時，ACP `initialize` 回應必須包含 `agentCapabilities._meta.antigravity.systemPrompt.append: true`。此功能已在 agy 1.5.30 驗證。
 
+## 原始碼結構
+
+`src/` 的 `index.ts` 和 `plugin.ts` 是套件與外掛入口，`provider.ts` 建立供應商，`search.ts` 處理獨立搜尋會話。
+
+| 目錄 | 職責 |
+| --- | --- |
+| `src/agy/` | 管理 CLI 程序、JSON-RPC 通訊、ACP 會話、狀態檔及模型清單 |
+| `src/language-model/` | 轉換訊息、工具結果、串流事件及用量 |
+| `src/context/` | 篩選系統指令、比對對話歷史及建立檢查點 |
+| `src/tools/` | 管理 MCP 伺服器、stdio 轉接、權限及工具結構描述 |
+
 ## 安裝與設定
 
 ```sh

@@ -1,0 +1,58 @@
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import type { ResumeState, Session } from "./session.js";
+
+type Store = Record<string, ResumeState & { cwd: string; at: number }>;
+
+export class SessionStore {
+  constructor(private file: string | undefined, private log: (message: string) => void) {}
+
+  lookup(key: string, legacyKey: string): ResumeState | undefined {
+    const store = this.readStore();
+    return store[key] ?? store[legacyKey];
+  }
+
+  /** Persist local history hashes for resume. */
+  setSeen(s: Session, seen: string[]) {
+    const store = this.readStore();
+    store[s.key] = { acpId: s.acpId, cwd: s.cwd, at: Date.now(), seen, contextUsed: s.contextUsed, contextSize: s.contextSize };
+    this.writeStore(store);
+    s.seen = seen;
+  }
+
+  private readStore(): Store {
+    let raw: string;
+    try { raw = readFileSync(this.stateFile, "utf8"); } catch (error: any) {
+      if (error.code === "ENOENT") return {};
+      throw error;
+    }
+    try {
+      const store = JSON.parse(raw);
+      if (store && typeof store === "object" && !Array.isArray(store)) return store;
+    } catch { /* set aside below */ }
+    // A damaged file must not fail every turn. Its sessions start new.
+    const aside = `${this.stateFile}.corrupt-${Date.now()}`;
+    renameSync(this.stateFile, aside);
+    this.log(`state file is not a JSON object; moved to ${aside}`);
+    return {};
+  }
+
+  private writeStore(store: Store) {
+    // Keep the newest 500 mappings.
+    const entries = Object.entries(store).sort((a, b) => b[1].at - a[1].at).slice(0, 500);
+    mkdirSync(dirname(this.stateFile), { recursive: true });
+    const temp = `${this.stateFile}.${randomBytes(12).toString("hex")}.tmp`;
+    try {
+      writeFileSync(temp, JSON.stringify(Object.fromEntries(entries), null, 1), { mode: 0o600, flag: "wx" });
+      renameSync(temp, this.stateFile);
+    } finally {
+      rmSync(temp, { force: true });
+    }
+  }
+
+  private get stateFile() {
+    return this.file ?? join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "opencode-antigravity-acp", "sessions.json");
+  }
+}

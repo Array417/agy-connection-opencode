@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAntigravity } from "../dist/index.js";
-import { KIND_HEADER, VARIANT_HEADER } from "../dist/history.js";
+import { KIND_HEADER, VARIANT_HEADER } from "../dist/context/instructions.js";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-agy.mjs");
 chmodSync(fake, 0o755);

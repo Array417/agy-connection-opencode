@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAntigravity } from "../dist/index.js";
-import { KIND_HEADER } from "../dist/history.js";
+import { KIND_HEADER } from "../dist/context/instructions.js";
 
 const cwd = mkdtempSync(join(tmpdir(), "agy-switch-"));
 const logs = [];

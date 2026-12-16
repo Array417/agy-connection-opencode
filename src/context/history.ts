@@ -19,35 +19,6 @@ const CHECKPOINT_LIMIT = 24000; // UTF-8 bytes
 
 /** Starts the summary our compaction hook records, so the provider can recognise it. */
 export const COMPACTION_MARKER = "[agy-bridge compaction checkpoint]";
-/** Set by the plugin's model.request hook: "primary" | "compaction" | "title" | "generate". */
-export const KIND_HEADER = "x-agy-bridge-kind";
-/** Set by the plugin's model.request hook: the OpenCode variant, used as agy's thought level. */
-export const VARIANT_HEADER = "x-agy-bridge-variant";
-
-type SystemPart = { type: "text"; text: string; metadata?: Record<string, unknown> };
-
-/** OpenCode 2.5 puts the resolved role (or its default prompt) before keyed instructions. */
-export function agySystem(parts: SystemPart[], role?: string): SystemPart[] {
-  return parts.flatMap((part, index) => {
-    if (index === 0 && !role && !part.metadata &&
-        part.text.startsWith("You are an AI agent running in OpenCode, a coding agent harness.")) return [];
-    const meta = part.metadata?.experimental;
-    if (!meta || typeof meta !== "object" || !("instructions" in meta)) return [part];
-    const sources = meta.instructions;
-    // An earlier hook can change text without updating the experimental metadata.
-    if (!Array.isArray(sources) ||
-        !sources.every(s => typeof s?.key === "string" && typeof s.text === "string") ||
-        sources.map(s => s.text).join("\n\n") !== part.text) return [part];
-    const kept = sources.filter(s => s.key !== "core/date" && s.key !== "core/environment");
-    if (kept.length === sources.length) return [part];
-    if (!kept.length) return [];
-    return [{
-      ...part,
-      text: kept.map(s => s.text).join("\n\n"),
-      metadata: { ...part.metadata, experimental: { ...meta, instructions: kept } },
-    }];
-  });
-}
 
 function textOf(m: { content: unknown }): string {
   if (typeof m.content === "string") return m.content;
@@ -169,20 +140,4 @@ function clip(s: string, limit = RESULT_LIMIT) {
 function findLastIndex<T>(a: T[], f: (x: T) => boolean): number {
   for (let i = a.length - 1; i >= 0; i--) if (f(a[i])) return i;
   return -1;
-}
-
-/**
- * agy only lists MCP tool names in its prompt and normally reads each schema
- * with its own read_file. The bridge agent has no read_file, so the schemas
- * are put in the system prompt instead.
- */
-export function toolSchemaSection(tools: { name: string; description: string; inputSchema: unknown }[]): string {
-  if (!tools.length) return "";
-  const lines = tools.map((t) => `### ${t.name}\n${t.description.trim()}\nArguments (JSON Schema): ${JSON.stringify(t.inputSchema)}`);
-  return [
-    "# Tools from the `opencode` MCP server",
-    "Call these with call_mcp_tool using the exact OpenCode MCP server name below. Their full argument schemas are below; you do not need to read them from disk.",
-    "",
-    lines.join("\n\n"),
-  ].join("\n");
 }

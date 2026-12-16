@@ -4,7 +4,7 @@
 // socket, where the call is held until OpenCode has run the tool.
 import { readFileSync } from "node:fs";
 import { connect } from "node:net";
-import { JsonRpcPeer } from "./jsonrpc.js";
+import { JsonRpcPeer } from "../agy/jsonrpc.js";
 
 const tools = JSON.parse(readFileSync(process.env.AGY_BRIDGE_TOOLS!, "utf8"));
 const sessionKey = process.env.AGY_BRIDGE_SESSION!;

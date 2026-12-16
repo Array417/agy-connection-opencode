@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAntigravity } from "../dist/index.js";
-import { KIND_HEADER } from "../dist/history.js";
+import { KIND_HEADER } from "../dist/context/instructions.js";
 
 const logs = [];
 const lm = createAntigravity({ stateFile: join(mkdtempSync(join(tmpdir(), "agy-live-compact-")), "s.json"), compactAt: 1000, log: (m) => logs.push(m) })

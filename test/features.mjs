@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { createAntigravity } from "../dist/index.js";
-import { KIND_HEADER } from "../dist/history.js";
+import { KIND_HEADER } from "../dist/context/instructions.js";
 
 const model = process.argv[2] ?? "gemini-4-neon:low";
 const stateFile = join(mkdtempSync(join(tmpdir(), "agy-feat-")), "sessions.json");

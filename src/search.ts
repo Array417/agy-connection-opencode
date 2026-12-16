@@ -4,8 +4,8 @@
 // raw results, so the model's digest is returned as the first result's content
 // and its cited links as the results.
 import { tmpdir } from "node:os";
-import { DEFAULT_APP_DATA_DIR, killGroup, spawnAgy } from "./agy.js";
-import { JsonRpcPeer } from "./jsonrpc.js";
+import { DEFAULT_APP_DATA_DIR, killGroup, spawnAgy } from "./agy/process.js";
+import { JsonRpcPeer } from "./agy/jsonrpc.js";
 
 export const SEARCH_AGENT = "opencode-search";
 const REDIRECT = /^https:\/\/vertexaisearch\.cloud\.google\.com\/grounding-api-redirect\//;

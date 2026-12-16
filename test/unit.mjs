@@ -1,8 +1,9 @@
 // No agy, no quota: history planning and request refusal.
 import assert from "node:assert/strict";
-import { agySystem, COMPACTION_MARKER, KIND_HEADER, checkpoint, hashUser, plan, transcript } from "../dist/history.js";
+import { agySystem, KIND_HEADER } from "../dist/context/instructions.js";
+import { COMPACTION_MARKER, checkpoint, hashUser, plan, transcript } from "../dist/context/history.js";
 import { createAntigravity } from "../dist/index.js";
-import { toUsage } from "../dist/model.js";
+import { toUsage } from "../dist/language-model/stream.js";
 
 // Standard ACP includes cache reads and writes in input; agy can report both separately.
 const counters = { inputTokens: 100, cachedReadTokens: 30, cachedWriteTokens: 10, outputTokens: 20, thoughtTokens: 5 };
@@ -91,7 +92,7 @@ const unresolved = createAntigravity({ resolveCwd: async () => undefined }).lang
 await assert.rejects(unresolved.doStream({ prompt: [u("x")], headers: primary, tools: [tool] }), /cannot resolve session directory/);
 
 // Catalog: agy IDs grouped into base models with effort variants (low -> high order).
-const { group, parseAgyModels } = await import("../dist/catalog.js");
+const { group, parseAgyModels } = await import("../dist/agy/catalog.js");
 const g = group(parseAgyModels("Fetching...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n"));
 assert.deepEqual(g, [
   { id: "gemini-4-neon", name: "Gemini 4 Neon", variants: ["low", "high"] },
