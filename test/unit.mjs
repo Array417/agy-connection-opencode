@@ -159,7 +159,12 @@ const unresolved = createAntigravity({ resolveCwd: async () => undefined }).lang
 await assert.rejects(unresolved.doStream({ prompt: [u("x")], headers: primary, tools: [tool] }), /cannot resolve session directory/);
 
 // Catalog: agy IDs grouped into base models with effort variants (low -> high order).
-const { group, parseAgyModels } = await import("../dist/agy/catalog.js");
+const { group, parseAgyModels, toModelInfo } = await import("../dist/agy/catalog.js");
+// Before agy reports a window (e.g. right after a plugin reload), assume 1M like Claude Agent;
+// 0 would turn off OpenCode's automatic compaction for that step.
+const unknownWindow = { id: "gemini-4-neon", name: "Gemini 4 Neon", variants: [] };
+assert.equal(toModelInfo("agy", unknownWindow).limit.context, 1_000_000);
+assert.equal(toModelInfo("agy", unknownWindow, 200_000).limit.context, 200_000);
 const g = group(parseAgyModels("Fetching...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n"));
 assert.deepEqual(g, [
   { id: "gemini-4-neon", name: "Gemini 4 Neon", variants: ["low", "high"] },

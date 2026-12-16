@@ -82,7 +82,11 @@ export function writeCache(file: string, models: AgyModel[]) {
 export const isStale = (savedAt: number) => Date.now() - savedAt > MAX_AGE_MS;
 
 /** OpenCode Model.Info for one base model. */
-export function toModelInfo(providerID: string, m: CatalogModel, context = 0) {
+// Until agy reports a window (usage_update.size), assume 1M like OpenCode's Claude
+// Agent provider. OpenCode treats 0 as no window and never compacts automatically.
+const UNKNOWN_WINDOW = 1_000_000;
+
+export function toModelInfo(providerID: string, m: CatalogModel, context = UNKNOWN_WINDOW) {
   return {
     id: m.id,
     modelID: m.id,

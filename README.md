@@ -157,7 +157,7 @@ agy 只在回合結束時回報整個回合的總用量。回合內每次呼叫�
 
 ### 主動壓縮上下文
 
-agy 透過 `usage_update.used` 回報上下文佔用量。觸發門檻取 `compactAt`（預設 400,000）和模型視窗大小（`usage_update.size`）的 80% 之中的較低值。收到有效的新視窗大小時，會更新 OpenCode 模型清單。未取得目標模型的視窗時只用 `compactAt`，不套用其他模型的視窗或回合累計用量。
+agy 透過 `usage_update.used` 回報上下文佔用量。觸發門檻取 `compactAt`（預設 400,000）和模型視窗大小（`usage_update.size`）的 80% 之中的較低值。收到有效的新視窗大小時，會更新 OpenCode 模型清單。在此之前（例如外掛剛重新載入），模型清單參考 Claude Agent 供應商，假設視窗為 1,000,000，令 OpenCode 的自動壓縮仍然生效。未取得目標模型的視窗時只用 `compactAt`，不套用其他模型的視窗或回合累計用量。
 
 達到門檻時，下一回合會先執行 agy 的 `/compact`，並在簡短的推理區塊顯示進度，例如「Compacting agy's context: 412k tokens ≥ compactAt 400k… done in 11.8s.」。agy 會保留已掌握的資訊。壓縮後的佔用量要到下一個正常回合才會回報。壓縮只能在回合之間執行。使用 `compactAt: 0` 即可停用。
 
