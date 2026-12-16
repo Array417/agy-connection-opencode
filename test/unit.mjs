@@ -132,11 +132,13 @@ assert.ok(!opencodeTranscript.includes("undefined"));
 // Checkpoint clips long text and caps total UTF-8 bytes, keeping the newest entries.
 const bigHistory = [
   u("OLDEST-MARKER " + "中".repeat(5000)),
-  ...Array.from({ length: 12 }, (_, i) => a(`TURN-${i} ` + "字".repeat(1200))),
+  ...Array.from({ length: 40 }, (_, i) => a(`TURN-${i} ` + "字".repeat(1200))),
   u("NEWEST-MARKER"),
 ];
 const cp = checkpoint(bigHistory);
-assert.ok(Buffer.byteLength(cp, "utf8") < 25000, `checkpoint too large: ${Buffer.byteLength(cp, "utf8")} bytes`);
+// agy kept 96 KB prompts whole and cut a 192 KB one at its tail (live test, agy 1.5.31).
+const cpBytes = Buffer.byteLength(cp, "utf8");
+assert.ok(cpBytes > 90_000 && cpBytes < 97_000, `checkpoint size: ${cpBytes} bytes`);
 assert.ok(cp.includes("[older messages omitted]"));
 assert.ok(cp.includes("NEWEST-MARKER") && !cp.includes("OLDEST-MARKER"));
 assert.ok(cp.includes("</conversation-checkpoint>"));

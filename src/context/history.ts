@@ -16,8 +16,10 @@ export type Msg = LanguageModelV3Prompt[number];
 
 const RESULT_LIMIT = 4000;
 const TRANSCRIPT_LIMIT = 24000;
-// agy tail-truncates large prompts, which would drop the new user message.
-const CHECKPOINT_LIMIT = 24000; // UTF-8 bytes
+// agy tail-truncates large prompts, which would drop the new user message. A live
+// test (agy 1.5.31) kept 96 KB prompts whole and cut a 192 KB one at about 191 KB;
+// 96 KB leaves room for the user's own message.
+const CHECKPOINT_LIMIT = 96_000; // UTF-8 bytes
 
 /** Starts the summary our compaction hook records, so the provider can recognise it. */
 export const COMPACTION_MARKER = "[agy-bridge compaction checkpoint]";
