@@ -37,13 +37,14 @@ mkdir -p ~/.gemini/config/agents && cp agents/opencode-bridge.md agents/opencode
 ```jsonc
 "plugins": [
   {
-    "package": "file:///ABSOLUTE/PATH",   // 從 ./server 載入 dist/plugin.js
-    "options": { "logFile": "/ABSOLUTE/PATH/bridge.log" }   // 所有選項均可省略
+    "package": "file:///ABSOLUTE/PATH"   // 從 ./server 載入 dist/plugin.js
   }
 ]
 ```
 
 可用選項包括 `providerID`（預設為 `antigravity`）、`name`、`agyPath`、`appDataDir`、`idleMs`、`stateFile`、`nodePath`、`logFile`、`compactAt`（預設為 `400000`，設為 `0` 可關閉）、`cancelGraceMs`（預設為 `10000`）及 `searchModel`（預設為 `gemini-4-neon:low`，設為 `false` 可停用搜尋供應商）。
+
+除錯日誌預設關閉。`logFile` 或 `AGY_BRIDGE_LOG` 只應指向私有目錄內的專用檔案。新檔以 `0600` 建立；若檔案可供群組或其他人存取、是符號連結或寫入失敗，橋接程式會警告一次並停用該日誌。舊日誌可能含搜尋內容、路徑及 CLI 輸出，升級不會清除內容或變更權限。
 
 ### 健康檢查、逾時及錯誤
 

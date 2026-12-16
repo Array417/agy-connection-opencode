@@ -1,5 +1,5 @@
 // The plugin serves this provider through `aisdk` hooks and tags primary requests.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, fstatSync, openSync } from "node:fs";
 import { AgyHost, type AgyOptions } from "./agy/host.js";
 import { AgyLanguageModel } from "./language-model/model.js";
 import { attach } from "./agy/lifecycle.js";
@@ -15,9 +15,21 @@ export interface AntigravitySettings extends AgyOptions {
 // one view of each session.
 const hosts = new Map<string, AgyHost>();
 
+function appendLog(file: string, message: string) {
+  const fd = openSync(file, constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY |
+    constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || (stat.mode & 0o077) || stat.uid !== process.geteuid?.()) throw new Error("unsafe log file");
+    appendFileSync(fd, `${new Date().toISOString()} ${message}\n`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function createAntigravity(settings: AntigravitySettings = {}, pluginDirectory?: string) {
   const logFile = settings.logFile ?? process.env.AGY_BRIDGE_LOG;
-  const log = settings.log ?? (logFile ? (m: string) => appendFileSync(logFile, `${new Date().toISOString()} ${m}\n`) : undefined);
+  const log = settings.log ?? (logFile ? (message: string) => appendLog(logFile, message) : undefined);
   const { log: _l, resolveCwd, ...rest } = settings;
   const config = { agent: "opencode-bridge", ...rest, logFile, log };
   const lease = pluginDirectory == null ? undefined : attach(pluginDirectory, config);
@@ -33,6 +45,7 @@ export function createAntigravity(settings: AntigravitySettings = {}, pluginDire
   const languageModel = (modelId: string) => new AgyLanguageModel(modelId, host, cwd);
   return Object.assign((modelId: string) => languageModel(modelId), {
     specificationVersion: "v3" as const,
+    log: host.log,
     languageModel,
     chat: languageModel,
     textEmbeddingModel: () => { throw new Error("antigravity: embeddings not supported"); },

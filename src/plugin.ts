@@ -9,7 +9,6 @@
 //                   is not an agent turn) and the selected variant (= effort).
 // It also fills the provider's model list from `agy models`.
 import { Plugin } from "@opencode/plugin";
-import { appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { search } from "./search.js";
 import { createAntigravity, type AntigravitySettings } from "./provider.js";
@@ -79,7 +78,7 @@ export default Plugin.define({
           agyPath: options.agyPath,
           appDataDir: options.appDataDir,
           model: options.searchModel || undefined,
-          log: options.log ?? (options.logFile ? (m) => appendFileSync(options.logFile!, `${new Date().toISOString()} ${m}\n`) : undefined),
+          log: provider.log,
         }, signal),
       });
     });

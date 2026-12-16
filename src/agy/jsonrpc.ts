@@ -20,7 +20,7 @@ export class JsonRpcPeer {
     input.on("close", () => this.close());
     // A peer that died mid-write (EPIPE) must not become an uncaught error in
     // the host process (OpenCode's server).
-    output.on("error", (e) => { this.log(`write failed: ${e.message}`); this.close(); });
+    output.on("error", () => { this.log("RPC write failed"); this.close(); });
   }
 
   close(error: Error = new AgyError("ACP_DISCONNECTED", "connection closed")) {
@@ -59,7 +59,7 @@ export class JsonRpcPeer {
   private async onLine(line: string) {
     if (!line.trim()) return;
     let msg: any;
-    try { msg = JSON.parse(line); } catch { this.log(`non-JSON line: ${line.slice(0, 200)}`); return; }
+    try { msg = JSON.parse(line); } catch { this.log("non-JSON line ignored"); return; }
 
     if (msg.method === undefined) {
       const p = this.pending.get(msg.id);

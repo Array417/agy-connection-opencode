@@ -102,17 +102,17 @@ export async function openSession(
       resumed = true;
     } catch (e: any) {
       if (e instanceof AgyError && e.code !== "SESSION_FAILED") throw e;
-      log(`resume ${known.acpId} failed (${e?.message}); starting new session`);
+      log("resume failed; starting new session");
     }
     if (resumed) {
       const elapsed = performance.now() - started;
       if (metrics) metrics.resumeMs = elapsed;
-      log(`session ${key} resumed acp ${known.acpId} in ${elapsed.toFixed(2)}ms`);
+      log(`session ${key} resumed acp in ${elapsed.toFixed(2)}ms`);
       const { acpId, seen, contextUsed, contextSize } = known;
       return { ...base, acpId, seen: seen ?? [], contextUsed, contextSize, contextModel: known.contextModel, fingerprints: known.fingerprints };
     }
   }
   const res = await acp.request("session/new", params);
-  log(`session ${key} -> new acp ${res.sessionId} (cwd ${cfg.cwd})`);
+  log(`session ${key} -> new acp`);
   return { ...base, acpId: res.sessionId, seen: [] };
 }

@@ -49,7 +49,7 @@ export async function search(query: string, opts: SearchOptions = {}, signal?: A
   });
   // search_web needs no permission; refuse anything that would.
   acp.onRequest("session/request_permission", (p) => {
-    log(`search: refused permission for ${p?.toolCall?.title ?? p?.toolCall?.name}`);
+    log("search: refused permission");
     const opt = p?.options?.find((o: any) => o.kind === "reject_once");
     return opt ? { outcome: { outcome: "selected", optionId: opt.optionId } } : { outcome: { outcome: "cancelled" } };
   });
@@ -94,7 +94,7 @@ export async function search(query: string, opts: SearchOptions = {}, signal?: A
   }));
   // The digest cites the same links; long redirect tokens would only cost context.
   if (results[0].content) results[0].content = results[0].content.replace(/https:\/\/vertexaisearch\.cloud\.google\.com\/grounding-api-redirect\/[^\s)]+/g, (u) => targets.get(u) ?? u);
-  log(`search: ${results.length} sources for ${JSON.stringify(query)}`);
+  log(`search: ${results.length} sources`);
   return results;
 }
 

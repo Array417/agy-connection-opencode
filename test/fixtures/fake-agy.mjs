@@ -128,7 +128,7 @@ async function prompt(params) {
     const [, tool, ...rest] = last.split(" ");
     const args = JSON.parse(rest.join(" ") || "{}");
     const rawInput = { ServerName: s.mcp?.name, ToolName: tool, Arguments: args };
-    update(id, { sessionUpdate: "tool_call", toolCallId: "t1", name: "call_mcp_tool", kind: "execute", status: "pending", rawInput });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "t1", name: "call_mcp_tool", title: last, kind: "execute", status: "pending", rawInput });
     const perm = await ask("session/request_permission", {
       sessionId: id,
       toolCall: { toolCallId: "t1", name: "call_mcp_tool", kind: "execute", title: `MCP Tool ${tool}`, rawInput },

@@ -163,7 +163,7 @@ ok("agent switch resumes with new system prompt");
   const rebuilt = await turn(lm, { key, history, text: "RECALL" });
   assert.match(rebuilt.out, /NEW/);
   assert.doesNotMatch(rebuilt.out, /OLD/);
-  assert.ok(!logs.slice(start).some(line => /resumed acp|resume .* failed/.test(line)));
+  assert.ok(!logs.slice(start).some(line => /resumed acp|resume failed/.test(line)));
   ok("edited history after shutdown skips obsolete ACP resume");
 
   await p1.shutdown();
@@ -171,7 +171,7 @@ ok("agent switch resumes with new system prompt");
   state[keyFor(key, process.cwd())].acpId = "missing-session";
   writeFileSync(base.stateFile, JSON.stringify(state));
   const fallback = await turn(lm, { key, history, text: "RECALL" });
-  assert.ok(logs.some(line => line.includes("resume missing-session failed")));
+  assert.ok(logs.some(line => line.includes("resume failed")));
   assert.match(fallback.out, /conversation-checkpoint[\s\S]*NEW/);
   ok("failed resume restores history into the new session");
 }
@@ -334,6 +334,22 @@ assert.equal((await turn(corrupt.languageModel("gemini-4-neon"), { key: "corrupt
 assert.ok(readdirSync(dir).some(f => f.startsWith("corrupt.json.corrupt-")));
 assert.ok(JSON.parse(readFileSync(corruptState, "utf8")));
 await corrupt.shutdown();
+const logFile = join(dir, "bridge.log");
+const publicLog = join(dir, "public.log");
+writeFileSync(publicLog, "original");
+chmodSync(publicLog, 0o644);
+for (const file of [logFile, dir, publicLog]) {
+  const debug = providerWith({ log: undefined, logFile: file, cwd: dir });
+  const reply = await turn(debug("gemini-4-neon"), { key: "debug", history: [], text: 'CALL read {"filePath":"private-input"}' });
+  assert.equal(reply.out, "RESULT:contents of private-input");
+  await debug.shutdown();
+}
+assert.equal(readFileSync(publicLog, "utf8"), "original");
+assert.equal(statSync(logFile).mode & 0o777, 0o600);
+const debugText = readFileSync(logFile, "utf8");
+assert.match(debugText, /cache hit/);
+assert.ok(!debugText.includes(dir) && !debugText.includes("private-input"));
+ok("private debug log and nonfatal write errors");
 ok("damaged state file is set aside instead of failing every turn");
 
 process.env.FAKE_BAD_TOKEN = "1";
@@ -374,7 +390,8 @@ ok("generate_image runs in agy and its saved path is shown");
 // Web search provider: a throwaway search_web session, cited links as results.
 const { search } = await import("../dist/search.js");
 const searchOpts = { agyPath: fake, appDataDir: false, resolve: async (url) => url.replace(/^https:\/\/vertexaisearch.*\/AAA$/, "https://example.com/real") };
-const found = await search("bun release", searchOpts);
+const found = await search("bun release", { ...searchOpts, log: base.log });
+assert.ok(!logs.some(line => line.includes("bun release")));
 assert.deepEqual(found.map((x) => x.url), ["https://example.com/real", "https://docs.example.org/page"]);
 assert.match(found[0].title, /^Summary of all results below, written by agy \(top source: example\.com\)/);
 assert.match(found[0].content, /Results for bun release via gemini-4-neon\/low/);

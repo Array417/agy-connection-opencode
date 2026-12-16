@@ -7,6 +7,6 @@ export function permissionResponse(s: Session | undefined, p: any, log: (message
     tc.rawInput?.ServerName === s.serverName && s.toolNames.has(tc.rawInput.ToolName);
   const want = ours ? "allow_once" : "reject_once";
   const opt = p?.options?.find((o: any) => o.kind === want);
-  log(`permission ${tc.title ?? tc.name}: ${want}`);
+  log(`permission: ${want}`);
   return opt ? { outcome: { outcome: "selected", optionId: opt.optionId } } : { outcome: { outcome: "cancelled" } };
 }

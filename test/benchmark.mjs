@@ -85,7 +85,7 @@ async function benchmark(model, live) {
         assert.ok(!pending, "missing output after tool result");
         const timing = { scenario: scenarios[task], readyMs: ms(ready), ttftMs: ms(ttft), totalMs: ms(total) };
         if (task === "resume") {
-          const resumed = logs.find(line => line.includes(`resumed acp ${memoryID} in `));
+          const resumed = logs.find(line => line.includes("resumed acp in "));
           const rpc = resumed?.match(/ in ([\d.]+)ms$/);
           assert.ok(rpc, "missing session/resume RPC timing");
           timing.resumeRpcMs = Number(rpc[1]);

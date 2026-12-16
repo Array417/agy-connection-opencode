@@ -70,7 +70,13 @@ export class AgyHost {
     this.mcp = new McpServer(this.sessions, opts.nodePath, this.log);
   }
 
-  log = (m: string) => { this.opts.log?.(m); };
+  log = (m: string) => {
+    try { this.opts.log?.(m); }
+    catch {
+      this.opts.log = undefined;
+      console.warn("antigravity: debug logging disabled; check logger or use a writable private file (0600)");
+    }
+  };
 
   metrics() { return this.opts.metricsFile ? new TurnMetrics(this.opts.metricsFile) : undefined; }
   get busy() { return this.turns.size > 0; }
@@ -140,7 +146,7 @@ export class AgyHost {
     // Own process group, so agy and the helpers it starts can be stopped together.
     const proc = spawnAgy(this.opts.agyPath, args);
     this.proc = proc;
-    proc.stderr!.on("data", (d) => this.log(`[agy] ${String(d).trimEnd()}`));
+    proc.stderr!.resume();
     proc.on("exit", (code, signal) => this.processGone(proc, `agy acp exited (${code ?? signal})`));
     const peer = new JsonRpcPeer(proc.stdout!, proc.stdin!, this.log, this.opts.requestTimeoutMs ?? 60_000);
     this.acp = peer;
@@ -220,8 +226,8 @@ export class AgyHost {
     if (s.events) this.cancel(s);
     this.sessions.delete(s.key);
     this.byAcpId.delete(s.acpId);
-    this.log(`close acp ${s.acpId} (${why})`);
-    await this.acp?.request("session/close", { sessionId: s.acpId }).catch((e) => this.log(`close failed: ${e?.message}`));
+    this.log(`close acp (${why})`);
+    await this.acp?.request("session/close", { sessionId: s.acpId }).catch(() => this.log("close failed"));
   }
 
   /** Only arm idle close after the whole turn finishes. */
@@ -256,7 +262,7 @@ export class AgyHost {
       await configure("thought_level", thought);
       s.thought = thought;
     }
-    this.log(`session ${s.key}: model ${model}, effort ${s.thought ?? "(agy current)"}`);
+    this.log(`session ${s.key}: model configured`);
   }
 
   /**
@@ -344,10 +350,10 @@ export class AgyHost {
       const r = await this.acp!.request("session/prompt", { sessionId: s.acpId, prompt: COMPACT_PROMPT });
       const ok = r?.stopReason === "end_turn";
       if (ok) s.contextUsed = undefined; // unknown until the next normal turn reports it
-      this.log(`session ${s.key}: compaction at ${before} tokens -> ${r?.stopReason} in ${Date.now() - started}ms`);
+      this.log(`session ${s.key}: compaction at ${before} tokens -> ${ok ? "done" : "incomplete"} in ${Date.now() - started}ms`);
       q.push({ type: "reasoning", delta: ok ? ` done in ${((Date.now() - started) / 1000).toFixed(1)}s.` : ` did not complete (${r?.stopReason}); continuing.` });
     } catch (e: any) {
-      this.log(`session ${s.key}: compaction failed: ${e?.message}`);
+      this.log(`session ${s.key}: compaction failed`);
       q.push({ type: "reasoning", delta: ` failed (${e?.message}); continuing.` });
     } finally {
       s.compacting = false;
@@ -437,7 +443,7 @@ export class AgyHost {
       s.metrics?.output(u.sessionUpdate === "agent_message_chunk");
     if (u.sessionUpdate === "agent_message_chunk" && text) s.events.push({ type: "text", delta: text });
     else if (u.sessionUpdate === "agent_thought_chunk" && text) s.events.push({ type: "reasoning", delta: text });
-    else if (u.sessionUpdate === "tool_call") this.log(`agy tool_call ${u.name ?? ""} ${u.title ?? ""}`);
+    else if (u.sessionUpdate === "tool_call") this.log(u.name === "read_file" ? "agy tool_call read_file" : "agy tool_call");
     if (u.name === "generate_image" && u.sessionUpdate === "tool_call_update" && u.status === "completed") {
       const image = this.generatedImage(s.acpId, u.rawInput?.ImageName);
       s.events.push({ type: "reasoning", delta: `\nagy generated an image: ${image ?? "(saved in agy's data folder)"}\n` });
