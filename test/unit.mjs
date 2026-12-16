@@ -3,7 +3,33 @@ import assert from "node:assert/strict";
 import { agySystem, KIND_HEADER } from "../dist/context/instructions.js";
 import { COMPACTION_MARKER, checkpoint, hashUser, plan, transcript } from "../dist/context/history.js";
 import { createAntigravity } from "../dist/index.js";
-import { toUsage } from "../dist/language-model/stream.js";
+import { EventQueue } from "../dist/agy/session.js";
+import { toStream, toUsage } from "../dist/language-model/stream.js";
+
+// A late call belongs to the next step; never batch across intervening text.
+{
+  const queue = new EventQueue();
+  const call = id => queue.push({ type: "tool-call", id, name: "lookup", input: {} });
+  async function step() {
+    const parts = [];
+    for await (const part of toStream(queue, [], () => {}, () => {})) {
+      if (part.type === "tool-call") parts.push(part.toolCallId);
+      if (part.type === "text-delta") parts.push(part.delta);
+      if (part.type === "finish") parts.push(part.finishReason.unified);
+    }
+    return parts;
+  }
+  const first = step();
+  call("a");
+  call("b");
+  await new Promise(resolve => setImmediate(resolve));
+  call("c");
+  queue.push({ type: "text", delta: "between" });
+  call("d");
+  assert.deepEqual(await first, ["a", "b", "tool-calls"]);
+  assert.deepEqual(await step(), ["c", "tool-calls"]);
+  assert.deepEqual(await step(), ["between", "d", "tool-calls"]);
+}
 
 // Standard ACP includes cache reads and writes in input; agy can report both separately.
 const counters = { inputTokens: 100, cachedReadTokens: 30, cachedWriteTokens: 10, outputTokens: 20, thoughtTokens: 5 };

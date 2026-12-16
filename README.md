@@ -147,6 +147,21 @@ OpenCode 的輔助請求由外掛（`dist/plugin.js`）處理。
 
 輸入分為 `fresh`（未從快取讀取且未寫入快取）、`write`（快取寫入）和 `read`（快取讀取）。`hit` 是快取讀取量佔輸入的比例。輸出包含推理用量。`context` 是最近一次回報的上下文佔用量，`ms` 的耗時包含會話設定。結果省略模擬用量數字，紀錄中的數字來自個別樣本。
 
+### 效能基準（Performance Benchmark）
+
+上述 `benchmark` 指令會同時輸出兩張耗時表（毫秒）。預設使用模擬 ACP，只反映本機開銷；`--live` 才包含真實 agy 和模型延遲。每個場景只跑一次，適合定位延遲，不代表平均速度。
+
+| 場景 | 起點狀態 |
+| --- | --- |
+| Cold Start | 尚未啟動 `agy acp`，首次建立會話 |
+| Warm Start | 沿用運行中的程序和同一會話 |
+| Session Resume | 停止程序後重新啟動，從狀態檔恢復原會話 |
+| Tools | 沿用程序，另開會話執行兩次 `lookup` 和一次 `confirm` |
+
+從供應商收到回合請求開始計時：`readyMs` 量至首次 `doStream` 傳回串流，`ttftMs` 量至首個非空文字片段（不計推理及工具事件），`totalMs` 量至整個回合結束。三者是累計時間，不應相加。`resumeRpcMs` 只量度 `session/resume` 請求，已包含在恢復回合的 `readyMs` 內。
+
+Tool Round Trip 每批一行，從收到該批首個工具呼叫起計。`returnMs` 量至測試工具結果交回橋接層並取得接續串流；`roundTripMs` 量至接續串流首次出現文字、推理或下一個工具呼叫，包含等待模型繼續回應的時間。測試直接呼叫供應商，不包含 OpenCode UI、人工審批或真實檔案操作。
+
 ### 其他測試
 
 - `npm run test:prompt` 在建置後執行，使用已安裝的 OpenCode CLI 和模擬 agy，在預設代理和自訂代理下比較過濾前後的 `systemPrompt.append`。測試使用合成指令，確認專案規則、自訂角色和 MCP 工具結構描述均有保留。測試期間無需呼叫模型，路徑和 ID 會統一格式。若要用 Gemini 2.5 Flash 和 3.5 Flash 計算相同提示詞的 token 數，請在 Python 環境安裝 `google-genai[local-tokenizer-transformers]`，再執行 `TOKENIZER_PYTHON=/path/to/python npm run test:prompt`。較精簡的 `google-genai[local-tokenizer]` 不含 Transformers，只支援 2.5 Flash。Tokenizer 檔案會在首次使用時下載。這些數字僅供比較提示詞長度，無法反映 Gemini 4 的實際用量、配額節省或回答品質。

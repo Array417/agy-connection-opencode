@@ -1,11 +1,6 @@
 import type { LanguageModelV3StreamPart, LanguageModelV3Usage, SharedV3Warning } from "@ai-sdk/provider";
 import type { EventQueue } from "../agy/session.js";
 
-// Wait this long after a tool call for agy to issue parallel calls before
-// handing the batch to OpenCode. agy 1.5.30 runs MCP calls one at a time: it
-// starts the next only after the previous result, so a longer wait only adds latency.
-const TOOL_BATCH_MS = 150;
-
 function tokenCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
@@ -67,14 +62,10 @@ export function toStream(events: EventQueue, warnings: SharedV3Warning[], cancel
           c.close();
           return;
         }
-        // tool-call: collect any parallel calls, then end this step.
+        // Batch only queued calls: agy may wait for this result before issuing the next call.
         close();
-        let tc: typeof e | undefined = e;
-        while (tc?.type === "tool-call") {
+        for (let tc: typeof e | undefined = e; tc; tc = events.takeToolCall()) {
           c.enqueue({ type: "tool-call", toolCallId: tc.id, toolName: tc.name, input: JSON.stringify(tc.input ?? {}) });
-          const nxt = await events.nextWithin(TOOL_BATCH_MS);
-          if (nxt && nxt.type !== "tool-call") events.unshift(nxt); // belongs to the next step
-          tc = nxt?.type === "tool-call" ? nxt : undefined;
         }
         c.enqueue({ type: "finish", finishReason: { unified: "tool-calls", raw: "tool_use" }, usage: toUsage(undefined) });
         c.close();

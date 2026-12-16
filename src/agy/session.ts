@@ -16,23 +16,15 @@ export class EventQueue {
     if (this.waiter) { const w = this.waiter; this.waiter = undefined; w(e); }
     else this.items.push(e);
   }
-  /** Put an event back at the front (it was read too early). */
-  unshift(e: TurnEvent) {
-    if (this.waiter) { const w = this.waiter; this.waiter = undefined; w(e); }
-    else this.items.unshift(e);
-  }
   next(): Promise<TurnEvent> {
     const e = this.items.shift();
     return e ? Promise.resolve(e) : new Promise((r) => (this.waiter = r));
   }
-  /** Non-blocking: next event if one arrives within ms, else undefined. */
-  async nextWithin(ms: number): Promise<TurnEvent | undefined> {
-    const e = this.items.shift();
-    if (e) return e;
-    return new Promise((resolve) => {
-      const t = setTimeout(() => { this.waiter = undefined; resolve(undefined); }, ms);
-      this.waiter = (ev) => { clearTimeout(t); resolve(ev); };
-    });
+  takeToolCall() {
+    const e = this.items[0];
+    if (e?.type !== "tool-call") return;
+    this.items.shift();
+    return e;
   }
 }
 
@@ -91,6 +83,7 @@ export async function openSession(
   const base = { key, ...registration, toolNames, cwd: cfg.cwd, sig: cfg.sig, held: new Map() };
   if (known) {
     let resumed = false;
+    const started = performance.now();
     try {
       await acp.request("session/resume", { sessionId: known.acpId, ...params });
       resumed = true;
@@ -98,7 +91,7 @@ export async function openSession(
       log(`resume ${known.acpId} failed (${e?.message}); starting new session`);
     }
     if (resumed) {
-      log(`session ${key} resumed acp ${known.acpId}`);
+      log(`session ${key} resumed acp ${known.acpId} in ${(performance.now() - started).toFixed(2)}ms`);
       const { acpId, seen, contextUsed, contextSize } = known;
       return { ...base, acpId, seen: seen ?? [], contextUsed, contextSize };
     }
