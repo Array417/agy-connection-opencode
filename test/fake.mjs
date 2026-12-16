@@ -63,12 +63,20 @@ assert.equal(r.usage.length, 2);
 const [intermediate, final] = r.usage;
 assert.equal(intermediate.inputTokens.total, undefined);
 assert.equal(intermediate.outputTokens.total, undefined);
-assert.deepEqual(final.inputTokens, { total: 7344, noCache: 4491, cacheRead: 2853, cacheWrite: 0 });
+// Several model calls: input is agy's context occupancy (usage_update.used), not the
+// sum of every call's context; output and the log still cover the whole turn.
+const context = 'CALL read {"filePath":"/x"}'.length;
+const shown = final.inputTokens;
+assert.equal(shown.total, context);
+assert.equal(shown.noCache + shown.cacheRead + shown.cacheWrite, context, "OpenCode sums these");
+assert.equal(shown.cacheRead, Math.floor(context * 2853 / 7344));
 assert.deepEqual(final.outputTokens, { total: 143, text: 60, reasoning: 83 });
 assert.equal(final.raw.inputTokens, 4491);
-assert.equal(final.inputTokens.total + final.outputTokens.total, 7487);
+assert.equal(final.raw.totalTokens, 7487);
 assert.equal(logs.filter(line => line.includes("cache hit 38.85% (2853/7344 input tokens)")).length, 1);
-ok("report aggregate usage and cache hit rate once after tool continuation");
+const single = await turn(lm, { key: "single-call", history: [], text: "hello" });
+assert.deepEqual(single.usage[0].inputTokens, { total: 10, noCache: undefined, cacheRead: undefined, cacheWrite: undefined });
+ok("report context occupancy, whole-turn output and cache hit rate once after tool continuation");
 
 const permissionHistory = [];
 for (const request of [

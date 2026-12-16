@@ -46,6 +46,23 @@ assert.equal(toUsage({ inputTokens: 8, cachedReadTokens: 10 }).inputTokens.noCac
 assert.equal(toUsage({ outputTokens: 8, thoughtTokens: 10 }).outputTokens.text, undefined);
 assert.equal(toUsage({ inputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0 }).inputTokens.noCache, 0);
 assert.equal(toUsage({ outputTokens: 8, thoughtTokens: 0 }).outputTokens.text, 8);
+// Like OpenCode's Claude Agent: after several model calls the input is the context,
+// not the sum of repeated contexts; output still covers the whole turn.
+const { turnUsage } = await import("../dist/language-model/stream.js");
+// Recorded from a real 42-tool turn OpenCode showed as 2.2M (206%); agy's context was 129,764.
+const wholeTurn = { inputTokens: 140958, cachedReadTokens: 1997955, cachedWriteTokens: 0, outputTokens: 11650, thoughtTokens: 7371, totalTokens: 2150563 };
+const multi = turnUsage(wholeTurn, 129764, true);
+const { noCache, cacheRead, cacheWrite } = multi.inputTokens;
+// OpenCode adds these three, so they must sum to the context, split by the turn's cache ratio.
+assert.equal(multi.inputTokens.total, 129764);
+assert.equal(noCache + cacheRead + cacheWrite, 129764);
+assert.equal(cacheWrite, 0);
+assert.ok(Math.abs(cacheRead / 129764 - 1997955 / 2138913) < 1e-4);
+assert.deepEqual(multi.outputTokens, toUsage(wholeTurn).outputTokens);
+assert.equal(multi.raw, wholeTurn);
+assert.deepEqual(turnUsage(wholeTurn, undefined, true).inputTokens, { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined });
+assert.deepEqual(turnUsage({ inputTokens: 50, outputTokens: 5 }, 30, true).inputTokens, { total: 30, noCache: 30, cacheRead: undefined, cacheWrite: undefined });
+assert.deepEqual(turnUsage(wholeTurn, 129764, false), toUsage(wholeTurn));
 
 const u = (t) => ({ role: "user", content: [{ type: "text", text: t }] });
 const a = (t) => ({ role: "assistant", content: [{ type: "text", text: t }] });

@@ -287,6 +287,8 @@ export class AgyHost {
     s.events = q;
     s.metrics = metrics;
     s.streamed = "";
+    s.turnContext = undefined;
+    s.turnTools = false;
     metrics?.ready();
     const limit = this.opts.streamTimeoutMs ?? 300_000;
     let timer: NodeJS.Timeout | undefined;
@@ -328,7 +330,7 @@ export class AgyHost {
         this.touch(s);
         release();
       })
-      .then(r => q.push({ type: "end", stopReason: r?.stopReason ?? "end_turn", usage: r?.usage }))
+      .then(r => q.push({ type: "end", stopReason: r?.stopReason ?? "end_turn", usage: r?.usage, context: s.turnContext, tools: s.turnTools }))
       .catch(error => {
         metrics?.finish(s.cancelled && !timeout ? "cancelled" : "error");
         q.push({ type: "error", error });
@@ -439,7 +441,10 @@ export class AgyHost {
     s.activity?.();
     if (s.compacting) return; // our own /compact turn: not shown, its usage isn't occupancy
     if (u.sessionUpdate === "usage_update") {
-      if (Number.isFinite(u.used) && u.used >= 0) s.contextUsed = u.used;
+      if (Number.isFinite(u.used) && u.used >= 0) {
+        s.contextUsed = u.used;
+        if (s.events) s.turnContext = u.used;
+      }
       if (Number.isSafeInteger(u.size) && u.size > 0) {
         s.contextSize = u.size;
         if (s.model && this.windows.get(s.model) !== u.size) {
@@ -457,7 +462,10 @@ export class AgyHost {
       s.events.push({ type: "text", delta: text });
     }
     else if (u.sessionUpdate === "agent_thought_chunk" && text) s.events.push({ type: "reasoning", delta: text });
-    else if (u.sessionUpdate === "tool_call") this.log(u.name === "read_file" ? "agy tool_call read_file" : "agy tool_call");
+    else if (u.sessionUpdate === "tool_call") {
+      s.turnTools = true;
+      this.log(u.name === "read_file" ? "agy tool_call read_file" : "agy tool_call");
+    }
     if (u.name === "generate_image" && u.sessionUpdate === "tool_call_update" && u.status === "completed") {
       const image = this.generatedImage(s.acpId, u.rawInput?.ImageName);
       s.events.push({ type: "reasoning", delta: `\nagy generated an image: ${image ?? "(saved in agy's data folder)"}\n` });

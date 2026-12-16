@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAntigravity } from "../dist/index.js";
 import { KIND_HEADER } from "../dist/context/instructions.js";
+import { toUsage } from "../dist/language-model/stream.js";
 
 const marker = "COPPER-OTTER";
 const values = { a: "LILAC-HERON", b: "LEMON-IBIS" };
@@ -91,7 +92,9 @@ async function benchmark(model, live) {
           timing.resumeRpcMs = Number(rpc[1]);
         }
         timings.push(timing);
-        const { inputTokens: i, outputTokens: o, raw } = finish.usage;
+        // Tokens agy processed in the whole turn, not the context OpenCode is shown.
+        const { outputTokens: o, raw } = finish.usage;
+        const i = toUsage(raw).inputTokens;
         assert.ok(Number.isFinite(i.total) && Number.isFinite(o.total), "missing turn usage");
         const stats = row(task, i.noCache, i.cacheWrite, i.cacheRead, o.total, i.total);
         if (raw?.totalTokens != null) assert.equal(stats.total, raw.totalTokens);

@@ -12,7 +12,7 @@ export type TurnEvent =
   | { type: "text"; delta: string }
   | { type: "reasoning"; delta: string }
   | { type: "tool-call"; id: string; name: string; input: unknown }
-  | { type: "end"; stopReason: string; usage?: any }
+  | { type: "end"; stopReason: string; usage?: any; context?: number; tools?: boolean }
   | { type: "error"; error: unknown };
 
 /** Async queue of events for the turn that is currently running in a session. */
@@ -64,6 +64,10 @@ export interface Session extends Registration {
   reply?: string;
   /** Text agy has streamed in the running turn. */
   streamed?: string;
+  /** Context occupancy agy last reported in the running turn (usage_update.used). */
+  turnContext?: number;
+  /** The running turn called a tool, so agy made more than one model call. */
+  turnTools?: boolean;
   /** Armed by cancel(): kills agy if the turn hasn't ended by then. */
   cancelTimer?: NodeJS.Timeout;
   /** Set by cancel() so a pending compaction doesn't go on to send the prompt. */

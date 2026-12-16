@@ -30,6 +30,30 @@ export function toUsage(u: any): LanguageModelV3Usage {
   };
 }
 
+/**
+ * Usage reported to OpenCode for a finished turn, like OpenCode's Claude Agent provider:
+ * input is the context of the last model call, not the sum of every call's context;
+ * output covers the whole turn. agy reports only the turn's sum plus its context
+ * occupancy (usage_update.used), so the sum is used as is only for a single model
+ * call (no tools). Without the last call's breakdown, the occupancy is split by the
+ * turn's cache ratio: OpenCode counts noCache + cacheRead + cacheWrite, not `total`.
+ * The sum stays in `raw` and in the bridge log.
+ */
+export function turnUsage(raw: unknown, context: number | undefined, tools: boolean): LanguageModelV3Usage {
+  const turn = toUsage(raw);
+  if (!tools) return turn;
+  const total = tokenCount(context);
+  const { total: sum, cacheRead, cacheWrite } = turn.inputTokens;
+  const known = total !== undefined && sum && (cacheRead !== undefined || cacheWrite !== undefined);
+  const share = (n = 0) => known ? Math.floor(total * n / sum) : undefined;
+  const read = share(cacheRead), write = share(cacheWrite);
+  return {
+    inputTokens: { total, noCache: total === undefined ? undefined : total - (read ?? 0) - (write ?? 0), cacheRead: read, cacheWrite: write },
+    outputTokens: turn.outputTokens,
+    raw: turn.raw,
+  };
+}
+
 export function toStream(events: EventQueue, warnings: SharedV3Warning[], cancel: () => void, log: (message: string) => void) {
   let n = 0;
   return new ReadableStream<LanguageModelV3StreamPart>({
@@ -53,12 +77,11 @@ export function toStream(events: EventQueue, warnings: SharedV3Warning[], cancel
         if (e.type === "end") {
           close();
           const unified = e.stopReason === "max_tokens" ? "length" : e.stopReason === "refusal" ? "content-filter" : e.stopReason === "cancelled" ? "other" : "stop";
-          const usage = toUsage(e.usage);
-          const { total, cacheRead, noCache } = usage.inputTokens;
+          const { total, cacheRead, noCache } = toUsage(e.usage).inputTokens;
           if (total && cacheRead !== undefined && noCache !== undefined) {
             log(`cache hit ${((cacheRead / total) * 100).toFixed(2)}% (${cacheRead}/${total} input tokens)`);
           }
-          c.enqueue({ type: "finish", finishReason: { unified, raw: e.stopReason }, usage });
+          c.enqueue({ type: "finish", finishReason: { unified, raw: e.stopReason }, usage: turnUsage(e.usage, e.context, !!e.tools) });
           c.close();
           return;
         }
