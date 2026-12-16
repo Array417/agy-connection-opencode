@@ -158,7 +158,7 @@ agy 透過 `usage_update.used` 回報上下文佔用量。觸發門檻取 `compa
 OpenCode 的輔助請求由外掛（`dist/plugin.js`）處理。
 
 - `title` 取首則使用者訊息的第一行，最多 60 個字元。
-- `compaction` 由 OpenCode 記錄帶標記且長度有限的文字對話紀錄。agy 保留自己的上下文，並在下一回合辨識這個標記。
+- `compaction` 由 OpenCode 記錄帶標記且長度有限的文字對話紀錄，不會呼叫 agy。紀錄讀取 OpenCode 的訊息格式，包括工具名稱及結果。摘要出現在後續歷史中時，橋接程式會辨識這個標記，讓 agy 沿用自己的上下文。實測 OpenCode 2.5.1 的 `opencode run` 時，OpenCode 把摘要連同待處理訊息合成最後一則使用者訊息；這種情況下橋接程式會開新 agy 會話，只帶入摘要。由於工具回合回報的是實際上下文佔用量，OpenCode 一般只會在 agy 上下文接近模型視窗時才壓縮，而 `compactAt` 通常更早觸發。
 - `retry` 已停用，以免重新送出可能已執行過工具的回合。
 - `model.request` 會為每個請求加上類型標頭 `x-agy-bridge-kind`。
 

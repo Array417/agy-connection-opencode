@@ -27,16 +27,21 @@ function textOf(m: { content: unknown }): string {
   return (m.content as any[]).filter((p) => p.type === "text").map((p) => p.text).join("\n");
 }
 
-/** Bounded plain-text transcript for OpenCode's compaction record; oldest entries go first. */
+/**
+ * Bounded plain-text transcript for OpenCode's compaction record; oldest entries go first.
+ * The compaction hook passes OpenCode's message shape (tool `name`, result in `result`),
+ * not the AI SDK prompt (`toolName`, `output`); both are read.
+ */
 export function transcript(messages: { role: string; content: unknown }[]): string {
   const entries: string[] = [];
   for (const m of messages) {
     if (m.role === "system") continue;
-    const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : (m.content as any[]);
+    const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : Array.isArray(m.content) ? m.content : [];
     for (const p of parts) {
-      if (p.type === "text" && p.text?.trim()) entries.push(`[${m.role}]\n${p.text.trim()}`);
-      else if (p.type === "tool-call") entries.push(`[assistant called ${p.toolName}] ${clip(JSON.stringify(p.input ?? {}), 300)}`);
-      else if (p.type === "tool-result") entries.push(`[result ${p.toolName}] ${clip(resultText(p.output), 600)}`);
+      const name = p.toolName ?? p.name ?? "tool";
+      if (p.type === "text" && typeof p.text === "string" && p.text.trim()) entries.push(`[${m.role}]\n${p.text.trim()}`);
+      else if (p.type === "tool-call") entries.push(`[assistant called ${name}] ${clip(json(p.input ?? {}), 300)}`);
+      else if (p.type === "tool-result") entries.push(`[result ${name}] ${clip(resultText(p.output ?? p.result), 600)}`);
     }
   }
   const out: string[] = [];
@@ -113,7 +118,7 @@ export function checkpoint(missed: Msg[]): string {
     for (const p of m.content as any[]) {
       if (p.type === "text" && p.text.trim()) out.push(`[${m.role}]\n${clip(p.text)}`);
       else if (p.type === "file") out.push(`[${m.role} attached file: ${p.filename ?? p.mediaType}]`);
-      else if (p.type === "tool-call") out.push(`[assistant called tool ${p.toolName}] ${clip(JSON.stringify(p.input))}`);
+      else if (p.type === "tool-call") out.push(`[assistant called tool ${p.toolName}] ${clip(json(p.input ?? {}))}`);
       else if (p.type === "tool-result") out.push(`[tool result ${p.toolName}]\n${clip(resultText(p.output))}`);
       // reasoning is dropped, as in the Claude provider
     }
@@ -138,11 +143,18 @@ export function checkpoint(missed: Msg[]): string {
   ].join("\n");
 }
 
+/** JSON text; never undefined (JSON.stringify(undefined) is). */
+function json(value: unknown): string {
+  return JSON.stringify(value) ?? "";
+}
+
+/** AI SDK tool output, or OpenCode's tool result ({ type: "json" | "text" | "error" | "content", value }). */
 function resultText(o: any): string {
-  if (o?.type === "text" || o?.type === "error-text") return o.value;
-  if (o?.type === "content") return o.value.map((p: any) => (p.type === "text" ? p.text : `[${p.type}]`)).join("\n");
-  if (o?.type === "execution-denied") return `denied${o.reason ? `: ${o.reason}` : ""}`;
-  return JSON.stringify(o?.value ?? o);
+  if (o == null) return "";
+  if (["text", "error-text", "error"].includes(o.type) && typeof o.value === "string") return o.value;
+  if (o.type === "content" && Array.isArray(o.value)) return o.value.map((p: any) => (p?.type === "text" ? p.text : `[${p?.type}]`)).join("\n");
+  if (o.type === "execution-denied") return `denied${o.reason ? `: ${o.reason}` : ""}`;
+  return json(o.value ?? o);
 }
 
 function clip(s: string, limit = RESULT_LIMIT) {

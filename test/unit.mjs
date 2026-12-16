@@ -96,6 +96,21 @@ assert.deepEqual(repeated.missed.map(m => m.content[0].text), ["2", "other"]);
 // Transcript keeps text, names tool calls, drops reasoning.
 const t = transcript([u("hi"), { role: "assistant", content: [{ type: "reasoning", text: "secret" }, { type: "tool-call", toolName: "read", input: { filePath: "/a" } }] }]);
 assert.ok(t.includes("[user]\nhi") && t.includes("called read") && !t.includes("secret"));
+// OpenCode's compaction hook passes its own message shape (@opencode/ai ToolCallPart / ToolResultPart).
+const opencodeTranscript = transcript([
+  { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "grep", input: { pattern: "spec" } }] },
+  { role: "tool", content: [
+    { type: "tool-result", id: "c1", name: "grep", result: { type: "text", value: "found-spec" } },
+    { type: "tool-result", id: "c2", name: "read", result: { type: "json", value: { lines: 3 } } },
+    { type: "tool-result", id: "c3", name: "shell", result: { type: "error", value: { error: { message: "exit 1" } } } },
+    { type: "tool-result", id: "c4", name: "read", result: { type: "content", value: [{ type: "text", text: "page" }, { type: "file", uri: "file:///a.png", mime: "image/png" }] } },
+    { type: "tool-result", id: "c5", name: "lost" },
+  ] },
+]);
+for (const text of ["called grep", '"pattern":"spec"', "[result grep] found-spec", '[result read] {"lines":3}', "exit 1", "page", "[result lost]"]) {
+  assert.ok(opencodeTranscript.includes(text), text);
+}
+assert.ok(!opencodeTranscript.includes("undefined"));
 
 // Checkpoint clips long text and caps total UTF-8 bytes, keeping the newest entries.
 const bigHistory = [
