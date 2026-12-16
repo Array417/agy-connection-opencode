@@ -69,6 +69,20 @@ try {
       report(`${model} local tokens (proxy)`, original, filtered);
     }
   }
+
+  // Replies as OpenCode stores them must match what agy streamed, or each turn rebuilds the session.
+  writeFileSync(join(cwd, ".config/opencode/opencode.json"), JSON.stringify({ plugins: [{ package: new URL("../", import.meta.url).href, options: { agyPath: fake } }] }));
+  let out = "";
+  for (const text of ["first  message\n\nwith  spaces", `CALL read {"path":"${join(cwd, "AGENTS.md")}"}`, "RECALL"]) {
+    out = execFileSync("opencode", ["run", "--standalone", "--auto", "-m", "antigravity/gemini-4-neon", "--session", "ses_agypromptsim0001", text], {
+      cwd, timeout: 60000, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"],
+      env: { PATH: process.env.PATH, HOME: cwd, FAKE_AGY_STATE: state, TMPDIR: cwd },
+    });
+  }
+  assert.equal(readdirSync(state).length, 1, "later turns resume the same ACP session");
+  assert.match(out, /first {2}message[\s\S]* \| CALL read/);
+  assert.doesNotMatch(out, /conversation-checkpoint/);
+  console.log("Multi-turn session: 1 ACP session, no checkpoint");
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }
