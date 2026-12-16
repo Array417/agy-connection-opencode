@@ -171,6 +171,10 @@ OpenCode 的輔助請求由外掛（`dist/plugin.js`）處理。
 
 ## 測試
 
+執行 `make help` 查看捷徑。`make baseline` 會讀取被動統計及執行模擬基準，`make check` 會建置、跑離線測試、模擬基準、OpenCode 提示詞測試及檢查差異。`make prompt` 和 `make check` 需要已安裝 OpenCode CLI。`make live` 和 `make bench-live` 會消耗模型配額。
+
+`make metrics` 預設讀取 `${XDG_STATE_HOME:-$HOME/.local/state}/opencode-antigravity-acp/metrics.jsonl`。若外掛設定的 `metricsFile` 不同，使用 `make baseline METRICS_FILE=/path/to/metrics.jsonl`。此捷徑只讀取統計，不會啟用收集。
+
 ### Claude Agent 基準測試
 
 執行 `npm run build` 後，再執行 `npm run benchmark`，即可查看預先記錄的 Claude Haiku 5.5 基準，並執行免用量配額的模擬 ACP 檢查。提示詞及 `result.usage` 的計數取自 OpenCode 的 [text、text-resume 和 tools 測試紀錄](https://github.com/anomalyco/opencode/tree/7f8f9cba1a5c00929079726bc40edfba9a24911e/packages/core/test/plugin/provider/claude-agent/fixtures/recordings)。
