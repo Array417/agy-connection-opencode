@@ -219,6 +219,30 @@ ok("agent switch resumes with new system prompt");
   ok("after compaction a new session is caught up with the summary");
 }
 
+{
+  // OpenCode "generate" (e.g. /goal's reviewer): a one-off agy session with the history as a checkpoint.
+  const key = "generate";
+  const history = [];
+  await turn(lm, { key, history, text: "Remember GOAL-MARKER" });
+  const saved = readFileSync(base.stateFile, "utf8");
+  const start = logs.length;
+  const judged = await turn(lm, { key, history: [...history], text: "RECALL", kind: "generate" });
+  assert.match(judged.out, /^<conversation-checkpoint>[\s\S]*GOAL-MARKER/);
+  assert.equal(judged.calls, 0);
+  assert.ok(logs.slice(start).some(line => line.includes("close acp (one-shot finished)")));
+  assert.equal(readFileSync(base.stateFile, "utf8"), saved, "the one-off session is not saved");
+  // The main session did not see the side request and continues warm.
+  const after = await turn(lm, { key, history, text: "RECALL" });
+  assert.equal(after.out, "Remember GOAL-MARKER");
+  assert.ok(!logs.slice(start).some(line => /history diverged|config changed/.test(line)));
+  // Code mode's llm() may send no session ID.
+  const { stream } = await lm.doStream({ prompt: [{ role: "system", content: "SYS-G" }, { role: "user", content: txt("SYSTEM") }], headers: { [KIND_HEADER]: "generate" } });
+  let text = "";
+  for await (const p of stream) if (p.type === "text-delta") text += p.delta;
+  assert.equal(text, "SYS-G");
+  ok("generate runs in a one-off session without tools, leaving the main session warm");
+}
+
 // 8. Proactive compaction: over compactAt, agy's /compact runs before the turn.
 const p3 = providerWith({ compactAt: 60 });
 const h3 = [];

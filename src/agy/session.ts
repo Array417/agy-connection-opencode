@@ -80,6 +80,8 @@ export interface Session extends Registration {
   compacting?: boolean;
   /** Abort listeners of this turn's steps; removed when the turn ends. */
   aborts?: Map<AbortSignal, () => void>;
+  /** One-off session (OpenCode "generate"): never saved to the state file. */
+  ephemeral?: boolean;
 }
 
 /** What OpenCode wants the session to look like for this turn. */

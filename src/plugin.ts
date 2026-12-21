@@ -1,13 +1,14 @@
-// OpenCode V2 plugin that keeps auxiliary requests away from agy. Every hook is
-// scoped to the bridge's provider, so other models are unaffected.
+// OpenCode V2 plugin that decides how each request kind reaches agy. Every hook
+// is scoped to the bridge's provider, so other models are unaffected.
 //  - context, compaction, generate: retain the agent role and project
 //                   instructions alongside agy's native prompt.
 //  - title:         first line of the first user message; no agy call.
 //  - compaction:    agy writes OpenCode's standard summary in its main session,
 //                   with no tools; the next turn starts a new agy session.
+//  - generate:      (e.g. /goal's reviewer) a one-off agy session, see model.ts.
 //  - retry:         off; a retry would re-send a turn after agy may have run tools.
-//  - model.request: tags the request kind (the provider refuses anything that
-//                   is not an agent turn) and the selected variant (= effort).
+//  - model.request: tags the request kind (the provider refuses untagged
+//                   requests and titles) and the selected variant (= effort).
 // It also fills the provider's model list from `agy models`.
 import { Plugin } from "@opencode/plugin";
 import type { SessionContext } from "@opencode/plugin/promise/session";

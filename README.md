@@ -161,17 +161,18 @@ agy 透過 `usage_update.used` 回報上下文佔用量。觸發門檻取 `compa
 
 達到門檻時，下一回合會先執行 agy 的 `/compact`，並在簡短的推理區塊顯示進度，例如「Compacting agy's context: 412k tokens ≥ compactAt 400k… done in 11.8s.」。agy 會保留已掌握的資訊。壓縮後的佔用量要到下一個正常回合才會回報。壓縮只能在回合之間執行。使用 `compactAt: 0` 即可停用。
 
-## 只有代理回合及壓縮會送往 agy
+## 哪些請求會送往 agy
 
-OpenCode 的請求由外掛（`dist/plugin.js`）按類型處理。`primary`（代理回合）和 `compaction` 會送往 agy；`title` 不會；`generate` 會被拒絕。
+OpenCode 的請求由外掛（`dist/plugin.js`）按類型處理。`primary`（代理回合）、`compaction` 和 `generate` 會送往 agy；`title` 不會。
 
 - `context`、`compaction` 及 `generate` 的系統提示詞和工具錯誤標記用同一套處理。
 - `title` 取首則使用者訊息的第一行，最多 60 個字元，不會呼叫 agy。
 - `compaction` 在 agy 主會話執行，不提供工具，由 agy 按 OpenCode 的標準摘要提示詞撰寫摘要。主會話帶有完整原生上下文，不受檢查點 96 KB 上限影響。摘要屬於整個 OpenCode 會話，之後切換到其他供應商也會沿用。壓縮後 OpenCode 的歷史以 agy 未收過的摘要開頭，所以下一回合會開新 agy 會話，並補送摘要和最近對話；實測 OpenCode 2.5.1 會把摘要連同最近對話及待處理訊息合成一則使用者訊息。**每次 OpenCode 壓縮會用一次 agy 請求（配額）。**由於工具回合回報的是實際上下文佔用量，OpenCode 一般只在 agy 上下文接近模型視窗時才壓縮，而 `compactAt` 通常更早觸發。
+- `generate` 是不屬於對話歷史的附帶請求，例如 OpenCode 內建 `/goal` 每輪的審查，以及 code mode 的 `llm()`。橋接程式為每個請求開一個一次性 agy 會話：不提供工具，不寫入會話映射，回合結束即關閉。對話歷史以 `<conversation-checkpoint>` 補送，受 96 KB 上限限制。主會話不受影響，下一回合不用重建。沒有 `x-opencode-session-id` 時（code mode 可能如此），會話在系統暫存目錄執行。**每個 `generate` 請求會用一次 agy 請求（配額）。**
 - `retry` 已停用，以免重新送出可能已執行過工具的回合。
 - `model.request` 會為每個請求加上類型標頭 `x-agy-bridge-kind`。
 
-串流與非串流請求都需要 `x-agy-bridge-kind` 為 `primary` 或 `compaction`，以及非空白的 `x-opencode-session-id`；`primary` 另需至少一個函式工具。類型標頭僅用於區分請求類型。
+串流與非串流請求都需要 `x-agy-bridge-kind` 為 `primary`、`compaction` 或 `generate`。`primary` 和 `compaction` 另需非空白的 `x-opencode-session-id`，`primary` 還需至少一個函式工具。類型標頭僅用於區分請求類型。
 
 ## 對話歷史與模型切換
 

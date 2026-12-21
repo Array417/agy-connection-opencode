@@ -115,11 +115,11 @@ const lm = createAntigravity({}).languageModel("gemini-4-neon:high");
 const tool = { type: "function", name: "read", description: "", inputSchema: { type: "object" } };
 const session = { "x-opencode-session-id": "a" };
 const primary = { ...session, [KIND_HEADER]: "primary" };
-for (const kind of [undefined, "", "title", "generate", "unknown"]) {
+for (const kind of [undefined, "", "title", "unknown"]) {
   const headers = kind === undefined ? session : { ...session, [KIND_HEADER]: kind };
-  await assert.rejects(lm.doStream({ prompt: [u("x")], headers, tools: [tool] }), /expected a primary or compaction request/);
+  await assert.rejects(lm.doStream({ prompt: [u("x")], headers, tools: [tool] }), /expected a primary, compaction or generate request/);
 }
-await assert.rejects(lm.doGenerate({ prompt: [u("x")], headers: session, tools: [tool] }), /expected a primary or compaction request/);
+await assert.rejects(lm.doGenerate({ prompt: [u("x")], headers: session, tools: [tool] }), /expected a primary, compaction or generate request/);
 await assert.rejects(lm.doStream({ prompt: [u("x")], headers: primary }), /at least one function tool/);
 await assert.rejects(lm.doStream({ prompt: [u("x")], headers: { [KIND_HEADER]: "primary" }, tools: [tool] }), /missing OpenCode session ID/);
 const unresolved = createAntigravity({ resolveCwd: async () => undefined }).languageModel("gemini-4-neon");

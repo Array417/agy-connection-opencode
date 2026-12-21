@@ -1,6 +1,7 @@
 // Owns the long-running `agy acp` process, the unix socket the MCP shim talks
 // to, and one persistent ACP session per OpenCode session and directory.
 import type { ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -227,6 +228,33 @@ export class AgyHost {
     return { session: s, history: fallback ? plan(prior, []) : history, groups };
   }
 
+  /**
+   * A side request that is not part of the conversation (OpenCode "generate"):
+   * a new ACP session with no tools, not saved, closed when its turn ends.
+   * It never touches the main session, so that session needs no rebuild.
+   */
+  async oneShot(cwd: string, system: string, model: string, thought: string | undefined, blocks: unknown[], metrics?: TurnMetrics) {
+    await this.start();
+    const meta = system ? { _meta: { antigravity: { systemPrompt: { append: system } } } } : {};
+    const { sessionId } = await this.acp!.request("session/new", { cwd, mcpServers: [], ...meta });
+    const s: Session = {
+      key: `one-shot:${sessionId}`, acpId: sessionId, serverName: "", socketToken: randomBytes(32).toString("hex"),
+      toolNames: new Set(), cwd, sig: "", seen: [], held: new Map(), ephemeral: true,
+    };
+    this.sessions.set(s.key, s);
+    this.byAcpId.set(s.acpId, s);
+    this.log(`session ${s.key}: new acp`);
+    const done = () => void this.close(s, "one-shot finished");
+    try {
+      await this.setModel(s, model, thought);
+      return { session: s, events: this.prompt(s, blocks, [], [], done, metrics) };
+    } catch (error) {
+      metrics?.finish("error");
+      done();
+      throw error;
+    }
+  }
+
   /** Closes the ACP session (frees agy + the MCP shim). It stays resumable. */
   async close(s: Session, why: string) {
     clearTimeout(s.idleTimer);
@@ -306,7 +334,7 @@ export class AgyHost {
       await this.compactIfNeeded(s, q);
       if (s.cancelled) return { stopReason: "cancelled" };
       const result = await this.acp!.request("session/prompt", { sessionId: s.acpId, prompt: blocks });
-      if (!s.cancelled && result?.stopReason !== "cancelled") {
+      if (!s.ephemeral && !s.cancelled && result?.stopReason !== "cancelled") {
         s.fingerprints = groups;
         s.reply = replySignature(s.streamed ?? "");
         this.store.setSeen(s, seen);

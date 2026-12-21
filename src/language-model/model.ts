@@ -6,6 +6,7 @@
 // result; we release the held call and agy's same turn continues.
 import type { LanguageModelV3, LanguageModelV3CallOptions, SharedV3Warning } from "@ai-sdk/provider";
 import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
 import type { AgyHost } from "../agy/host.js";
 import { sessionKey, type EventQueue } from "../agy/session.js";
 import { checkpoint, hashUser } from "../context/history.js";
@@ -33,14 +34,15 @@ export class AgyLanguageModel implements LanguageModelV3 {
   }
 
   async doStream(options: LanguageModelV3CallOptions) {
-    // Only agent turns and compactions tagged by the plugin should reach agy.
+    // Only requests tagged by the plugin should reach agy; titles never do.
     const kind = options.headers?.[KIND_HEADER];
-    if (kind !== "primary" && kind !== "compaction") {
-      throw new Error(`antigravity: expected a primary or compaction request, got ${kind || "no request kind"}. Load the opencode-antigravity-acp plugin.`);
+    if (kind !== "primary" && kind !== "compaction" && kind !== "generate") {
+      throw new Error(`antigravity: expected a primary, compaction or generate request, got ${kind || "no request kind"}. Load the opencode-antigravity-acp plugin.`);
     }
     const warnings: SharedV3Warning[] = [];
     for (const k of ["temperature", "topP", "topK", "seed", "stopSequences", "presencePenalty", "frequencyPenalty"] as const)
       if (options[k] !== undefined) warnings.push({ type: "unsupported", feature: k });
+    if (kind === "generate") return this.generate(options, warnings);
 
     const sessionID = options.headers?.[SESSION_HEADER];
     const { prompt } = options;
@@ -129,6 +131,31 @@ export class AgyLanguageModel implements LanguageModelV3 {
     const cancel = () => { if (session.events === events) this.host.cancel(session); };
     this.host.watchAbort(session, events, options.abortSignal);
     return { stream: toStream(events, warnings, cancel, message => this.host.log(`session ${key}: ${message}`)) };
+  }
+
+  /**
+   * OpenCode "generate" (e.g. /goal's reviewer, code mode's llm()): a side
+   * request whose answer is not part of the conversation. Answered in a one-off
+   * agy session so the main session stays in line with OpenCode's history; the
+   * history comes as a checkpoint. Code mode may send no session ID.
+   */
+  private async generate(options: LanguageModelV3CallOptions, warnings: SharedV3Warning[]) {
+    options.abortSignal?.throwIfAborted();
+    const { prompt } = options;
+    const last = prompt.at(-1);
+    if (last?.role !== "user") throw new Error("antigravity: generate requests must end with a user message");
+    const sessionID = options.headers?.[SESSION_HEADER]?.trim();
+    const cwd = sessionID ? await this.cwd(sessionID) : tmpdir();
+    const system = prompt.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
+    const prior = prompt.slice(0, -1).filter((m, i) => m.role !== "system" && !isToolMedia(prompt, i));
+    const blocks = userBlocks(last);
+    if (prior.length) blocks.unshift({ type: "text", text: checkpoint(prior) });
+    const variant = options.headers?.[VARIANT_HEADER];
+    const { session, events } = await this.host.oneShot(cwd, system, this.model,
+      variant && variant !== "default" ? variant : this.thought, blocks, this.host.metrics());
+    this.host.watchAbort(session, events, options.abortSignal);
+    const cancel = () => { if (session.events === events) this.host.cancel(session); };
+    return { stream: toStream(events, warnings, cancel, message => this.host.log(`session ${session.key}: ${message}`)) };
   }
 
   async doGenerate(options: LanguageModelV3CallOptions) {
