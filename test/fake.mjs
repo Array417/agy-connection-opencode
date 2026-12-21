@@ -220,6 +220,18 @@ ok("agent switch resumes with new system prompt");
 }
 
 {
+  // A screenshot sent while another model answered still reaches agy when it takes over.
+  const image = { type: "file", mediaType: "image/png", filename: "shot.png", data: "iVBORw0KGgo=" };
+  const history = [
+    { role: "user", content: [{ type: "text", text: "look at this" }, image] },
+    { role: "assistant", content: txt("OTHER_REPLY: a button") },
+  ];
+  const r = await turn(lm, { key: "checkpoint-files", history, text: "what colour is it" });
+  assert.equal(r.out, "ECHO:what colour is it [1 image]");
+  ok("checkpoint keeps missed user attachments");
+}
+
+{
   // OpenCode "generate" (e.g. /goal's reviewer): a one-off agy session with the history as a checkpoint.
   const key = "generate";
   const history = [];

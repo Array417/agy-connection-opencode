@@ -9,10 +9,10 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import type { AgyHost } from "../agy/host.js";
 import { sessionKey, type EventQueue } from "../agy/session.js";
-import { checkpoint, hashUser } from "../context/history.js";
+import { checkpoint, checkpointFiles, hashUser } from "../context/history.js";
 import { KIND_HEADER, VARIANT_HEADER } from "../context/instructions.js";
 import { toolSchemaSection } from "../tools/schema.js";
-import { isToolMedia, userBlocks } from "./messages.js";
+import { fileBlock, isToolMedia, userBlocks } from "./messages.js";
 import { toMcpResult } from "../tools/result.js";
 import { toStream } from "./stream.js";
 import { AgyError } from "./agy-error.js";
@@ -111,7 +111,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
         s = session;
         const blocks = userBlocks(last);
         if (history.kind !== "continue" && history.missed.length) {
-          blocks.unshift({ type: "text", text: checkpoint(history.missed) });
+          blocks.unshift({ type: "text", text: checkpoint(history.missed) }, ...checkpointFiles(history.missed).map(fileBlock));
           this.host.log(`session ${key}: checkpoint with ${history.missed.length} missed messages`);
         }
         const variant = options.headers?.[VARIANT_HEADER];
@@ -149,7 +149,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
     const system = prompt.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
     const prior = prompt.slice(0, -1).filter((m, i) => m.role !== "system" && !isToolMedia(prompt, i));
     const blocks = userBlocks(last);
-    if (prior.length) blocks.unshift({ type: "text", text: checkpoint(prior) });
+    if (prior.length) blocks.unshift({ type: "text", text: checkpoint(prior) }, ...checkpointFiles(prior).map(fileBlock));
     const variant = options.headers?.[VARIANT_HEADER];
     const { session, events } = await this.host.oneShot(cwd, system, this.model,
       variant && variant !== "default" ? variant : this.thought, blocks, this.host.metrics());

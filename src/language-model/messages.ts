@@ -10,19 +10,23 @@ export function isToolMedia(prompt: LanguageModelV3CallOptions["prompt"], i: num
 /** OpenCode user message -> ACP content blocks (agy advertises image + embeddedContext). */
 export function userBlocks(m: LanguageModelV3CallOptions["prompt"][number] | undefined): unknown[] {
   if (!m || m.role !== "user") return [{ type: "text", text: "" }];
-  return m.content.map((p) => {
-    if (p.type === "text") return { type: "text", text: p.text };
-    const name = p.filename ?? "attachment";
-    if (p.data instanceof URL) {
-      if (p.data.protocol !== "data:") return { type: "resource_link", uri: p.data.href, name, mimeType: p.mediaType };
-    }
-    const b64 = toBase64(p.data);
-    if (p.mediaType.startsWith("image/")) return { type: "image", data: b64, mimeType: p.mediaType };
-    const uri = `file:///${encodeURIComponent(name)}`;
-    if (p.mediaType.startsWith("text/") || /json|xml|yaml|javascript|typescript/.test(p.mediaType))
-      return { type: "resource", resource: { uri, mimeType: p.mediaType, text: Buffer.from(b64, "base64").toString("utf8") } };
-    return { type: "resource", resource: { uri, mimeType: p.mediaType, blob: b64 } };
-  });
+  return m.content.map((p) => p.type === "text" ? { type: "text", text: p.text } : fileBlock(p));
+}
+
+type FilePart = Extract<Extract<LanguageModelV3CallOptions["prompt"][number], { role: "user" }>["content"][number], { type: "file" }>;
+
+/** One user file part -> an ACP image, resource or resource_link block. */
+export function fileBlock(p: FilePart): unknown {
+  const name = p.filename ?? "attachment";
+  if (p.data instanceof URL) {
+    if (p.data.protocol !== "data:") return { type: "resource_link", uri: p.data.href, name, mimeType: p.mediaType };
+  }
+  const b64 = toBase64(p.data);
+  if (p.mediaType.startsWith("image/")) return { type: "image", data: b64, mimeType: p.mediaType };
+  const uri = `file:///${encodeURIComponent(name)}`;
+  if (p.mediaType.startsWith("text/") || /json|xml|yaml|javascript|typescript/.test(p.mediaType))
+    return { type: "resource", resource: { uri, mimeType: p.mediaType, text: Buffer.from(b64, "base64").toString("utf8") } };
+  return { type: "resource", resource: { uri, mimeType: p.mediaType, blob: b64 } };
 }
 
 function toBase64(d: Uint8Array | string | URL): string {

@@ -1,7 +1,7 @@
 // No agy, no quota: history planning and request refusal.
 import assert from "node:assert/strict";
 import { agySystem, KIND_HEADER } from "../dist/context/instructions.js";
-import { checkpoint, hashUser, plan } from "../dist/context/history.js";
+import { checkpoint, checkpointFiles, hashUser, plan } from "../dist/context/history.js";
 import { createAntigravity } from "../dist/index.js";
 import { EventQueue } from "../dist/agy/session.js";
 import { toStream, toUsage } from "../dist/language-model/stream.js";
@@ -95,6 +95,15 @@ assert.equal(plan([u("1b"), a("x")], h(u("1"), u("2"))).kind, "restart");
 const compacted = plan([u("summary"), u("2"), a("y")], h(u("1"), u("2"), u("compact")));
 assert.equal(compacted.kind, "restart");
 assert.equal(compacted.missed.length, 3);
+
+// Missed attachments: user messages only, the newest 4, oldest first.
+const file = (n) => ({ type: "file", mediaType: "image/png", filename: `${n}.png`, data: "AA==" });
+const withFiles = (...ns) => ({ role: "user", content: [{ type: "text", text: "see" }, ...ns.map(file)] });
+const fromTool = { role: "tool", content: [{ type: "tool-result", toolName: "read", output: { type: "content", value: [file("tool")] } }] };
+const fromAssistant = { role: "assistant", content: [file("assistant")] };
+assert.deepEqual(checkpointFiles([withFiles(1, 2), fromAssistant, fromTool, withFiles(3), u("x"), withFiles(4, 5)]).map(p => p.filename),
+  ["2.png", "3.png", "4.png", "5.png"]);
+assert.deepEqual(checkpointFiles([u("x"), a("y")]), []);
 
 // Checkpoint clips long text and caps total UTF-8 bytes, keeping the newest entries.
 const bigHistory = [

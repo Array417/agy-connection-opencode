@@ -44,6 +44,16 @@ export function plan(prior: Msg[], seen: string[]): Plan {
   return { kind: "catch-up", missed: prior.slice(users[seen.length].i) };
 }
 
+// Missed attachments are sent as real blocks, but only the newest few: many
+// images or documents would make the prompt too large.
+const CHECKPOINT_FILES = 4;
+
+/** File parts of the missed user messages, the newest `limit`, oldest first. */
+export function checkpointFiles(missed: Msg[], limit = CHECKPOINT_FILES) {
+  const files = missed.flatMap(m => m.role === "user" ? m.content.filter(p => p.type === "file") : []);
+  return limit > 0 ? files.slice(-limit) : [];
+}
+
 export function checkpoint(missed: Msg[]): string {
   const out: string[] = [];
   for (const m of missed) {
