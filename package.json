@@ -3,7 +3,14 @@
   "version": "0.1.0",
   "description": "OpenCode provider that runs the official Antigravity CLI (agy acp) with OpenCode tools via MCP",
   "main": "dist/index.js",
+  "files": [
+    "dist",
+    "agents",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
+    "prepack": "npm run build",
     "build": "tsc",
     "test": "node test/unit.mjs && node test/fake.mjs && node test/roadmap.mjs && node test/replay.mjs",
     "health": "node dist/agy/health.js",
@@ -28,5 +35,12 @@
     ".": "./dist/index.js",
     "./server": "./dist/plugin.js"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Array417/agy-connection-opencode.git"
+  },
+  "engines": {
+    "node": ">=22"
+  }
 }
