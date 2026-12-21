@@ -1,7 +1,7 @@
 // No agy, no quota: history planning and request refusal.
 import assert from "node:assert/strict";
 import { agySystem, KIND_HEADER } from "../dist/context/instructions.js";
-import { COMPACTION_MARKER, checkpoint, hashUser, plan, transcript } from "../dist/context/history.js";
+import { checkpoint, hashUser, plan } from "../dist/context/history.js";
 import { createAntigravity } from "../dist/index.js";
 import { EventQueue } from "../dist/agy/session.js";
 import { toStream, toUsage } from "../dist/language-model/stream.js";
@@ -91,49 +91,10 @@ assert.deepEqual(plan([u("1"), a("x")], h(u("1"))), { kind: "continue" });
 assert.equal(plan([u("1"), a("x"), u("2"), a("y")], h(u("1"))).kind, "catch-up");
 // Undo/edit: history no longer extends what agy saw.
 assert.equal(plan([u("1b"), a("x")], h(u("1"), u("2"))).kind, "restart");
-
-// After the bridge's own compaction: agy still has everything -> continue, not restart.
-const summary = u(`<conversation-checkpoint>\n${COMPACTION_MARKER}\n...\n</conversation-checkpoint>`);
-assert.deepEqual(plan([summary], h(u("1"), u("2"))), { kind: "continue" });
-// ...and a turn after the compaction that agy missed is caught up.
-const p = plan([summary, u("3"), a("z")], h(u("1"), u("2")));
-assert.equal(p.kind, "catch-up");
-assert.equal(p.missed.length, 2);
-// A fresh agy session after compaction gets the summary as history.
-assert.equal(plan([summary], []).kind, "catch-up");
-// OpenCode's real replay puts its own preface before our marker.
-const replay = u(`<conversation-checkpoint>\nThe following is a summary and serialized record of the conversation so far.\n${COMPACTION_MARKER}\n...\n</conversation-checkpoint>`);
-assert.deepEqual(plan([replay], h(u("1"), u("2"))), { kind: "continue" });
-// Merely mentioning the marker (e.g. in a tool result while working on this bridge) is not a compaction.
-const mention = [u("1"), a(`see ${COMPACTION_MARKER} in history.ts`), u(`grep ${COMPACTION_MARKER}`), a("ok")];
-assert.equal(plan(mention, h(u("1"))).kind, "catch-up");
-assert.equal(plan(mention, h(u("1"))).missed.length, 2);
-// After compaction, a repeated message is agy's only when its group holds agy's reply.
-const { replies } = await import("../dist/context/fingerprint.js");
-const agyReply = replies([u("2"), a("x")])[0];
-assert.deepEqual(plan([summary, u("2"), a(" x\n")], h(u("1"), u("2")), agyReply), { kind: "continue" });
-assert.equal(plan([summary, u("2"), a("other")], h(u("1"), u("2")), agyReply).missed.length, 2);
-const repeated = plan([summary, u("2"), a("x"), u("2"), a("other")], h(u("2"), u("2")), agyReply);
-assert.deepEqual(repeated.missed.map(m => m.content[0].text), ["2", "other"]);
-
-// Transcript keeps text, names tool calls, drops reasoning.
-const t = transcript([u("hi"), { role: "assistant", content: [{ type: "reasoning", text: "secret" }, { type: "tool-call", toolName: "read", input: { filePath: "/a" } }] }]);
-assert.ok(t.includes("[user]\nhi") && t.includes("called read") && !t.includes("secret"));
-// OpenCode's compaction hook passes its own message shape (@opencode/ai ToolCallPart / ToolResultPart).
-const opencodeTranscript = transcript([
-  { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "grep", input: { pattern: "spec" } }] },
-  { role: "tool", content: [
-    { type: "tool-result", id: "c1", name: "grep", result: { type: "text", value: "found-spec" } },
-    { type: "tool-result", id: "c2", name: "read", result: { type: "json", value: { lines: 3 } } },
-    { type: "tool-result", id: "c3", name: "shell", result: { type: "error", value: { error: { message: "exit 1" } } } },
-    { type: "tool-result", id: "c4", name: "read", result: { type: "content", value: [{ type: "text", text: "page" }, { type: "file", uri: "file:///a.png", mime: "image/png" }] } },
-    { type: "tool-result", id: "c5", name: "lost" },
-  ] },
-]);
-for (const text of ["called grep", '"pattern":"spec"', "[result grep] found-spec", '[result read] {"lines":3}', "exit 1", "page", "[result lost]"]) {
-  assert.ok(opencodeTranscript.includes(text), text);
-}
-assert.ok(!opencodeTranscript.includes("undefined"));
+// OpenCode compaction: history now starts with a summary agy never received.
+const compacted = plan([u("summary"), u("2"), a("y")], h(u("1"), u("2"), u("compact")));
+assert.equal(compacted.kind, "restart");
+assert.equal(compacted.missed.length, 3);
 
 // Checkpoint clips long text and caps total UTF-8 bytes, keeping the newest entries.
 const bigHistory = [
@@ -154,11 +115,11 @@ const lm = createAntigravity({}).languageModel("gemini-4-neon:high");
 const tool = { type: "function", name: "read", description: "", inputSchema: { type: "object" } };
 const session = { "x-opencode-session-id": "a" };
 const primary = { ...session, [KIND_HEADER]: "primary" };
-for (const kind of [undefined, "", "title", "compaction", "generate", "unknown"]) {
+for (const kind of [undefined, "", "title", "generate", "unknown"]) {
   const headers = kind === undefined ? session : { ...session, [KIND_HEADER]: kind };
-  await assert.rejects(lm.doStream({ prompt: [u("x")], headers, tools: [tool] }), /expected a primary request/);
+  await assert.rejects(lm.doStream({ prompt: [u("x")], headers, tools: [tool] }), /expected a primary or compaction request/);
 }
-await assert.rejects(lm.doGenerate({ prompt: [u("x")], headers: session, tools: [tool] }), /expected a primary request/);
+await assert.rejects(lm.doGenerate({ prompt: [u("x")], headers: session, tools: [tool] }), /expected a primary or compaction request/);
 await assert.rejects(lm.doStream({ prompt: [u("x")], headers: primary }), /at least one function tool/);
 await assert.rejects(lm.doStream({ prompt: [u("x")], headers: { [KIND_HEADER]: "primary" }, tools: [tool] }), /missing OpenCode session ID/);
 const unresolved = createAntigravity({ resolveCwd: async () => undefined }).languageModel("gemini-4-neon");

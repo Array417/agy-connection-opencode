@@ -85,7 +85,7 @@ try {
   console.log("Multi-turn session: 1 ACP session, no checkpoint");
 
   // A tool turn reports agy's context, not the turn's sum; past a small window OpenCode
-  // compacts through the plugin's hook, which reads OpenCode's own message shape.
+  // compacts, and agy writes the summary in its main session.
   writeFileSync(join(cwd, ".config/opencode/opencode.json"), JSON.stringify({
     plugins: [{ package: new URL("../", import.meta.url).href, options: { agyPath: fake } }],
     providers: { antigravity: { models: { "gemini-4-neon": { limit: { context: 40000, input: 40000 } } } } },
@@ -101,13 +101,23 @@ try {
   const tool = messages.find(m => m.tokens?.input);
   const first = readdirSync(compactState).map(f => JSON.parse(readFileSync(join(compactState, f), "utf8")))
     .find(s => s.transcript[0].startsWith("CALL read"));
-  assert.equal(tool.tokens.input + tool.tokens.cache.read + tool.tokens.cache.write, first.transcript.join("").length * 1000,
+  // Only the tool turn's prompt counts; the compaction prompt was added to this session later.
+  assert.equal(tool.tokens.input + tool.tokens.cache.read + tool.tokens.cache.write, first.transcript[0].length * 1000,
     "OpenCode sees agy's context occupancy, not the turn's sum");
   const summary = messages.find(m => m.type === "compaction");
-  assert.ok(summary && JSON.stringify(summary).includes("[agy-bridge compaction checkpoint]"), "compaction used the bridge summary");
-  assert.match(JSON.stringify(summary), /\[result read\]/);
+  assert.ok(summary, "OpenCode compacted");
+  assert.doesNotMatch(JSON.stringify(summary), /\[agy-bridge compaction checkpoint\]/);
+  // agy wrote the summary: the fake echoes OpenCode's compaction prompt.
+  const echoed = /ECHO:[^"\\]{20}/.exec(JSON.stringify(summary))?.[0];
+  assert.ok(echoed, "the summary came from agy");
   assert.equal(JSON.parse(opencode("api", "--standalone", "get", "/api/session/ses_agypromptsim0002")).data.outcome, "succeeded");
-  console.log("Compaction: context-sized usage, bridge summary with tool results");
+  const next = readdirSync(compactState).map(f => JSON.parse(readFileSync(join(compactState, f), "utf8")))
+    // OpenCode replays the summary and the recent turns, including this one, as one user message.
+    .filter(s => s.transcript.at(-1).includes("after compaction"));
+  assert.equal(next.length, 1, "one agy session answered the turn after compaction");
+  assert.notEqual(next[0], first);
+  assert.ok(next[0].transcript.join("\n").includes(echoed), "the new agy session got the summary");
+  console.log("Compaction: context-sized usage, agy wrote OpenCode's summary, next turn in a new session with it");
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }

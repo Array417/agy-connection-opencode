@@ -8,7 +8,7 @@ import { JsonRpcPeer } from "./jsonrpc.js";
 import { DEFAULT_APP_DATA_DIR, killGroup, spawnAgy } from "./process.js";
 import { EventQueue, openSession, sessionKey, type Session, type SessionConfig } from "./session.js";
 import { SessionStore } from "./store.js";
-import { hashUser, isCompactionSummary, plan, type Msg } from "../context/history.js";
+import { plan, type Msg } from "../context/history.js";
 import { fingerprints, replies, replySignature } from "../context/fingerprint.js";
 import { AgyError, spawnError } from "../language-model/agy-error.js";
 import { TurnMetrics } from "../metrics/collector.js";
@@ -195,12 +195,11 @@ export class AgyHost {
     const known = live ?? this.store.lookup(key, cfg.legacyKey);
     const groups = fingerprints(prior);
     const seen = known?.seen ?? [];
-    const compacted = prior.some(m => isCompactionSummary(m) && !seen.includes(hashUser(m)));
     const changed = known?.fingerprints?.some((hash, i) => groups[i] !== hash);
     // agy's last reply is the group after those saved with it; another model may have replaced it.
     const last = known?.fingerprints && known.reply ? replies(prior)[known.fingerprints.length] : undefined;
-    const history = !compacted && (changed || (last !== undefined && last !== known?.reply))
-      ? { kind: "restart" as const, missed: prior } : plan(prior, seen, known?.reply);
+    const history = changed || (last !== undefined && last !== known?.reply)
+      ? { kind: "restart" as const, missed: prior } : plan(prior, seen);
     const forceNew = history.kind === "restart";
     if (live && live.sig === cfg.sig && !forceNew) {
       clearTimeout(live.idleTimer);

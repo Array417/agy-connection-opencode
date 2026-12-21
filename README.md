@@ -161,22 +161,23 @@ agy 透過 `usage_update.used` 回報上下文佔用量。觸發門檻取 `compa
 
 達到門檻時，下一回合會先執行 agy 的 `/compact`，並在簡短的推理區塊顯示進度，例如「Compacting agy's context: 412k tokens ≥ compactAt 400k… done in 11.8s.」。agy 會保留已掌握的資訊。壓縮後的佔用量要到下一個正常回合才會回報。壓縮只能在回合之間執行。使用 `compactAt: 0` 即可停用。
 
-## 只有代理回合會送往 agy
+## 只有代理回合及壓縮會送往 agy
 
-OpenCode 的輔助請求由外掛（`dist/plugin.js`）處理。
+OpenCode 的請求由外掛（`dist/plugin.js`）按類型處理。`primary`（代理回合）和 `compaction` 會送往 agy；`title` 不會；`generate` 會被拒絕。
 
-- `title` 取首則使用者訊息的第一行，最多 60 個字元。
-- `compaction` 由 OpenCode 記錄帶標記且長度有限的文字對話紀錄，不會呼叫 agy。紀錄讀取 OpenCode 的訊息格式，包括工具名稱及結果。摘要出現在後續歷史中時，橋接程式會辨識這個標記，讓 agy 沿用自己的上下文。實測 OpenCode 2.5.1 的 `opencode run` 時，OpenCode 把摘要連同待處理訊息合成最後一則使用者訊息；這種情況下橋接程式會開新 agy 會話，只帶入摘要。由於工具回合回報的是實際上下文佔用量，OpenCode 一般只會在 agy 上下文接近模型視窗時才壓縮，而 `compactAt` 通常更早觸發。
+- `context`、`compaction` 及 `generate` 的系統提示詞和工具錯誤標記用同一套處理。
+- `title` 取首則使用者訊息的第一行，最多 60 個字元，不會呼叫 agy。
+- `compaction` 在 agy 主會話執行，不提供工具，由 agy 按 OpenCode 的標準摘要提示詞撰寫摘要。主會話帶有完整原生上下文，不受檢查點 96 KB 上限影響。摘要屬於整個 OpenCode 會話，之後切換到其他供應商也會沿用。壓縮後 OpenCode 的歷史以 agy 未收過的摘要開頭，所以下一回合會開新 agy 會話，並補送摘要和最近對話；實測 OpenCode 2.5.1 會把摘要連同最近對話及待處理訊息合成一則使用者訊息。**每次 OpenCode 壓縮會用一次 agy 請求（配額）。**由於工具回合回報的是實際上下文佔用量，OpenCode 一般只在 agy 上下文接近模型視窗時才壓縮，而 `compactAt` 通常更早觸發。
 - `retry` 已停用，以免重新送出可能已執行過工具的回合。
 - `model.request` 會為每個請求加上類型標頭 `x-agy-bridge-kind`。
 
-串流與非串流請求都需要 `x-agy-bridge-kind: primary`、非空白的 `x-opencode-session-id`，以及至少一個函式工具。類型標頭僅用於區分請求類型。
+串流與非串流請求都需要 `x-agy-bridge-kind` 為 `primary` 或 `compaction`，以及非空白的 `x-opencode-session-id`；`primary` 另需至少一個函式工具。類型標頭僅用於區分請求類型。
 
 ## 對話歷史與模型切換
 
 除了使用者訊息雜湊，橋接程式會在成功回合後保存該次請求所帶歷史的群組指紋，涵蓋已出現在歷史中的助理文字、檔案、工具呼叫及結果，不包括推理。新產生的回應不在這組指紋內，因此橋接程式另存 agy 該次回覆文字的雜湊（去除空白後計算，不含推理及工具結果）。若下一次歷史中該回覆被其他模型的回答取代，會視為歷史分歧並重建 agy 會話。舊映射沒有指紋時先沿用使用者訊息雜湊。
 
-OpenCode 壓縮後會保留最近一段對話。agy 首次接手時，只有依次序與已處理訊息的結尾相符、而且最後一組含 agy 原有回覆的訊息才算已處理，其後內容全部以檢查點補送。因此即使壓縮後在其他模型重複輸入「繼續」等相同文字，agy 也不會漏看該回合。升級前保存、未有回覆雜湊的映射只能比對訊息雜湊，下一個成功回合後便會補上。
+OpenCode 壓縮後，歷史以摘要開頭，不再延續 agy 已收到的訊息，因此一律視為歷史分歧：agy 開新會話，並以檢查點取得摘要和最近對話。升級前保存、未有回覆雜湊的映射只能比對訊息雜湊，下一個成功回合後便會補上。
 
 所有 agy 模型與推理強度都共用同一對話的工作程序和 agy 原生歷史紀錄。切換模型時會使用 `session/set_config_option`，並直接接續現有對話。
 
@@ -223,6 +224,6 @@ Tool Round Trip 每批一行，從收到該批首個工具呼叫起計。`return
 - `npm run test:prompt` 在建置後執行，使用已安裝的 OpenCode CLI 和模擬 agy，在預設代理和自訂代理下比較過濾前後的 `systemPrompt.append`。測試使用合成指令，確認專案規則、自訂角色和 MCP 工具結構描述均有保留。測試期間無需呼叫模型，路徑和 ID 會統一格式。若要用 Gemini 2.5 Flash 和 3.5 Flash 計算相同提示詞的 token 數，請在 Python 環境安裝 `google-genai[local-tokenizer-transformers]`，再執行 `TOKENIZER_PYTHON=/path/to/python npm run test:prompt`。較精簡的 `google-genai[local-tokenizer]` 不含 Transformers，只支援 2.5 Flash。Tokenizer 檔案會在首次使用時下載。這些數字僅供比較提示詞長度，無法反映 Gemini 4 的實際用量、配額節省或回答品質。
 - `node test/live-switch.mjs` 會依序使用 Gemini Neon → Claude Sonnet → Gemini Neon 執行三個真實回合，確認模型在未重播歷史紀錄時仍能記住兩個隨機代碼。此測試會消耗配額。
 - `npm test` 使用模擬環境，毋須安裝 agy 或消耗配額。
-  - `test/unit.mjs` 測試歷史紀錄處理、壓縮偵測、請求拒絕及模型清單。
+  - `test/unit.mjs` 測試歷史紀錄處理、請求拒絕及模型清單。
   - `test/fake.mjs` 透過 `test/fixtures/fake-agy.mjs`（模擬 `agy acp` 的 ACP 伺服器和 MCP 用戶端）測試供應商，涵蓋工具呼叫和結果回傳、系統提示詞、推理強度、重啟後恢復會話、隔離、socket 驗證、歷史紀錄分歧、切換代理、主動壓縮、取消後強制停止、關閉程序和網頁搜尋。
 - `npm run test:live` 使用真實的 agy 並消耗少量配額。`smoke.mjs` 測試一次工具呼叫和結果回傳，`features.mjs` 測試設定變更、重啟、閒置後恢復、圖片、補送歷史紀錄、編輯歷史紀錄及 `read_file` 的停用狀態，`live-compact.mjs` 則測試透過 ACP 執行 agy 的 `/compact`。

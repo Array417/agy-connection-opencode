@@ -33,10 +33,10 @@ export class AgyLanguageModel implements LanguageModelV3 {
   }
 
   async doStream(options: LanguageModelV3CallOptions) {
-    // Only the plugin's primary agent turns should reach agy.
+    // Only agent turns and compactions tagged by the plugin should reach agy.
     const kind = options.headers?.[KIND_HEADER];
-    if (kind !== "primary") {
-      throw new Error(`antigravity: expected a primary request, got ${kind || "no request kind"}. Load the opencode-antigravity-acp plugin.`);
+    if (kind !== "primary" && kind !== "compaction") {
+      throw new Error(`antigravity: expected a primary or compaction request, got ${kind || "no request kind"}. Load the opencode-antigravity-acp plugin.`);
     }
     const warnings: SharedV3Warning[] = [];
     for (const k of ["temperature", "topP", "topK", "seed", "stopSequences", "presencePenalty", "frequencyPenalty"] as const)
@@ -48,11 +48,13 @@ export class AgyLanguageModel implements LanguageModelV3 {
     const last = prompt.at(media ? -2 : -1);
     const metrics = last?.role === "user" ? this.host.metrics() : undefined;
     const system = prompt.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
-    const tools = (options.tools ?? [])
+    // A compaction only writes text; OpenCode would never run a tool agy called then.
+    const offered = (options.tools ?? [])
       .filter((t) => t.type === "function" && !AGY_OWNED_TOOLS.has(t.name))
       .map((t: any) => ({ name: t.name, description: t.description ?? "", inputSchema: t.inputSchema }));
+    const tools = kind === "compaction" || options.toolChoice?.type === "none" ? [] : offered;
 
-    if (!tools.length) throw new Error("antigravity: primary requests require at least one function tool");
+    if (kind === "primary" && !offered.length) throw new Error("antigravity: primary requests require at least one function tool");
     if (!sessionID?.trim()) throw new Error("antigravity: missing OpenCode session ID");
     const cwd = await this.cwd(sessionID);
     const key = sessionKey(sessionID, cwd);

@@ -7,7 +7,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAntigravity } from "../dist/index.js";
 import { KIND_HEADER, VARIANT_HEADER } from "../dist/context/instructions.js";
-import { COMPACTION_MARKER } from "../dist/context/history.js";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-agy.mjs");
 chmodSync(fake, 0o755);
@@ -24,9 +23,9 @@ let results = 0;
 const ok = (name) => { results++; console.log(`PASS ${name}`); };
 
 /** One OpenCode turn: run tool calls locally until the model stops. */
-async function turn(lm, { key, history, system = "SYS-A", text, content, variant, signal, tools = [READ] }) {
+async function turn(lm, { key, history, system = "SYS-A", text, content, variant, signal, tools = [READ], kind = "primary" }) {
   const prompt = [{ role: "system", content: system }, ...history, { role: "user", content: content ?? txt(text) }];
-  const headers = { "x-opencode-session-id": key, [KIND_HEADER]: "primary", ...(variant ? { [VARIANT_HEADER]: variant } : {}) };
+  const headers = { "x-opencode-session-id": key, [KIND_HEADER]: kind, ...(variant ? { [VARIANT_HEADER]: variant } : {}) };
   let out = "", reasoning = "", calls = 0, finish, error;
   const usage = [];
   for (let step = 0; step < 5; step++) {
@@ -202,20 +201,22 @@ ok("agent switch resumes with new system prompt");
 }
 
 {
-  // OpenCode compacted, then another provider answered the same words agy saw last.
-  const summary = { role: "user", content: txt(`${COMPACTION_MARKER}\nsummary`) };
-  const other = [{ role: "user", content: txt("continue") }, { role: "assistant", content: txt("OTHER_REPLY") }];
-  for (const keepTail of [false, true]) {
-    const key = `compact-repeat-${keepTail}`;
-    const history = [];
-    await turn(lm, { key, history, text: "continue" });
-    const compacted = [summary, ...(keepTail ? history : []), ...other];
-    const r = await turn(lm, { key, history: compacted, text: "RECALL" });
-    const caught = r.out.slice(r.out.indexOf("<conversation-checkpoint>"));
-    assert.match(caught, /\[user\]\ncontinue\n\n\[assistant\]\nOTHER_REPLY/, `tail kept: ${keepTail}`);
-    assert.doesNotMatch(caught, /ECHO:continue/, "the kept tail is not replayed");
-  }
-  ok("after compaction a repeated message answered elsewhere is caught up");
+  // OpenCode's compaction request runs in agy's main session, without tools.
+  const key = "compaction";
+  const history = [];
+  await turn(lm, { key, history, text: "pick a database" });
+  const summarize = await turn(lm, { key, history: [...history], text: "SUMMARIZE the conversation", kind: "compaction", tools: [READ] });
+  assert.equal(summarize.out, "ECHO:SUMMARIZE the conversation");
+  assert.equal(summarize.calls, 0);
+  ok("a compaction request is answered by agy without tools");
+
+  // The next turn starts with OpenCode's summary, so agy gets a new session with it.
+  const start = logs.length;
+  const compacted = [{ role: "user", content: txt("SUMMARY-MARKER: chose PostgreSQL") }, ...history.slice(-2)];
+  const after = await turn(lm, { key, history: compacted, text: "RECALL" });
+  assert.ok(logs.slice(start).some(line => line.includes("history diverged")));
+  assert.match(after.out, /^<conversation-checkpoint>[\s\S]*SUMMARY-MARKER: chose PostgreSQL/);
+  ok("after compaction a new session is caught up with the summary");
 }
 
 // 8. Proactive compaction: over compactAt, agy's /compact runs before the turn.

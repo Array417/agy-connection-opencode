@@ -1,21 +1,22 @@
 // OpenCode V2 plugin that keeps auxiliary requests away from agy. Every hook is
 // scoped to the bridge's provider, so other models are unaffected.
-//  - context:       retain the agent role and project instructions alongside agy's native prompt.
+//  - context, compaction, generate: retain the agent role and project
+//                   instructions alongside agy's native prompt.
 //  - title:         first line of the first user message; no agy call.
-//  - compaction:    plain-text transcript recorded by OpenCode; no agy call.
-//                   agy keeps its own full context (see COMPACTION_MARKER).
+//  - compaction:    agy writes OpenCode's standard summary in its main session,
+//                   with no tools; the next turn starts a new agy session.
 //  - retry:         off; a retry would re-send a turn after agy may have run tools.
 //  - model.request: tags the request kind (the provider refuses anything that
 //                   is not an agent turn) and the selected variant (= effort).
 // It also fills the provider's model list from `agy models`.
 import { Plugin } from "@opencode/plugin";
+import type { SessionContext } from "@opencode/plugin/promise/session";
 import { homedir } from "node:os";
 import { search } from "./search.js";
 import { createAntigravity, type AntigravitySettings } from "./provider.js";
 import { join } from "node:path";
 import { FALLBACK, group, isStale, readCache, runAgyModels, toModelInfo, writeCache, type AgyModel } from "./agy/catalog.js";
 import { agySystem, KIND_HEADER, VARIANT_HEADER } from "./context/instructions.js";
-import { COMPACTION_MARKER, transcript } from "./context/history.js";
 
 export const DEFAULT_PROVIDER_ID = "antigravity";
 const TITLE_MAX = 60;
@@ -98,6 +99,25 @@ export default Plugin.define({
       }).catch((e) => console.warn("[opencode-antigravity-acp] agy models failed; using the saved or built-in list:", e?.message ?? e));
     }
 
+    // Same treatment for every request agy answers: agy's own prompt plus the
+    // agent role and project instructions, and tool errors kept as errors.
+    const prepare = async (event: SessionContext) => {
+      const agent = await ctx.agent.get({ agentID: event.agent }).catch(() => undefined);
+      if (agent) event.system = agySystem(event.system, agent.data.system);
+      // The SDK conversion may flatten an error result to an ordinary text block.
+      event.messages = event.messages.map(message => {
+        if (message.role !== "tool" && message.role !== "assistant") return message;
+        const content = message.content.map(part => {
+          if (part.type !== "tool-result" || part.result.type !== "error") return part;
+          const toolAborted = (part.result.value as any)?.error?.type === "aborted";
+          const meta = part.native ?? part.providerMetadata ?? {};
+          const flags = { ...meta.antigravity, toolError: true, toolAborted };
+          return { ...part, native: { ...meta, antigravity: flags } };
+        });
+        return { ...message, content } as typeof message;
+      });
+    };
+
     const registrations = [
       catalog,
       integration,
@@ -109,40 +129,15 @@ export default Plugin.define({
         const info = background ? undefined : await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined);
         await provider.idle(event.sessionID, background, !!info?.parentID);
       }),
-      await ctx.session.hook("context", async (event) => {
-        const agent = await ctx.agent.get({ agentID: event.agent }).catch(() => undefined);
-        if (agent) event.system = agySystem(event.system, agent.data.system);
-        // The SDK conversion may flatten an error result to an ordinary text block.
-        event.messages = event.messages.map(message => {
-          if (message.role !== "tool" && message.role !== "assistant") return message;
-          const content = message.content.map(part => {
-            if (part.type !== "tool-result" || part.result.type !== "error") return part;
-            const toolAborted = (part.result.value as any)?.error?.type === "aborted";
-            const meta = part.native ?? part.providerMetadata ?? {};
-            const flags = { ...meta.antigravity, toolError: true, toolAborted };
-            return { ...part, native: { ...meta, antigravity: flags } };
-          });
-          return { ...message, content } as typeof message;
-        });
-      }, scope),
+      await ctx.session.hook("context", prepare, scope),
+      await ctx.session.hook("compaction", prepare, scope),
+      await ctx.session.hook("generate", prepare, scope),
 
       await ctx.session.hook("title", async (event) => {
         // event.messages is OpenCode's title prompt, not the conversation.
         const context = (await ctx.session.context({ sessionID: event.sessionID }).catch(() => [])) as any[];
         const first = context.find((m) => m.type === "user" && typeof m.text === "string" && m.text.trim());
         event.result = titleFrom(first?.text ?? fromTitlePrompt(event.messages as any[]));
-      }, scope),
-
-      await ctx.session.hook("compaction", (event) => {
-        event.result = {
-          summary: [
-            COMPACTION_MARKER,
-            "agy still holds this conversation in its own session; nothing was sent to agy for this compaction.",
-            "Plain-text transcript up to this point (reasoning omitted, tool output clipped):",
-            "",
-            transcript(event.messages as any[]),
-          ].join("\n"),
-        };
       }, scope),
 
       await ctx.session.hook("retry", (event) => {

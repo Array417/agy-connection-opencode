@@ -6,68 +6,19 @@
 //    order, and a signature of agy's last reply (see fingerprint.ts);
 //  - messages agy missed (another model answered) are sent once, wrapped in
 //    <conversation-checkpoint>, before the new user message;
-//  - if the history no longer extends what agy saw (undo, edit, compaction),
-//    agy starts a new session and gets the whole history as a checkpoint.
+//  - if the history no longer extends what agy saw (undo, edit, or an OpenCode
+//    compaction, whose summary agy has not received), agy starts a new session
+//    and gets the whole history as a checkpoint.
 import { createHash } from "node:crypto";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
-import { replies } from "./fingerprint.js";
 
 export type Msg = LanguageModelV3Prompt[number];
 
 const RESULT_LIMIT = 4000;
-const TRANSCRIPT_LIMIT = 24000;
 // agy tail-truncates large prompts, which would drop the new user message. A live
 // test (agy 1.5.31) kept 96 KB prompts whole and cut a 192 KB one at about 191 KB;
 // 96 KB leaves room for the user's own message.
 const CHECKPOINT_LIMIT = 96_000; // UTF-8 bytes
-
-/** Starts the summary our compaction hook records, so the provider can recognise it. */
-export const COMPACTION_MARKER = "[agy-bridge compaction checkpoint]";
-
-function textOf(m: { content: unknown }): string {
-  if (typeof m.content === "string") return m.content;
-  return (m.content as any[]).filter((p) => p.type === "text").map((p) => p.text).join("\n");
-}
-
-/**
- * Bounded plain-text transcript for OpenCode's compaction record; oldest entries go first.
- * The compaction hook passes OpenCode's message shape (tool `name`, result in `result`),
- * not the AI SDK prompt (`toolName`, `output`); both are read.
- */
-export function transcript(messages: { role: string; content: unknown }[]): string {
-  const entries: string[] = [];
-  for (const m of messages) {
-    if (m.role === "system") continue;
-    const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : Array.isArray(m.content) ? m.content : [];
-    for (const p of parts) {
-      const name = p.toolName ?? p.name ?? "tool";
-      if (p.type === "text" && typeof p.text === "string" && p.text.trim()) entries.push(`[${m.role}]\n${p.text.trim()}`);
-      else if (p.type === "tool-call") entries.push(`[assistant called ${name}] ${clip(json(p.input ?? {}), 300)}`);
-      else if (p.type === "tool-result") entries.push(`[result ${name}] ${clip(resultText(p.output ?? p.result), 600)}`);
-    }
-  }
-  const out: string[] = [];
-  let size = 0;
-  for (let i = entries.length - 1; i >= 0; i--) {
-    if (size + entries[i].length > TRANSCRIPT_LIMIT) { out.unshift("[older messages omitted]"); break; }
-    out.unshift(entries[i]);
-    size += entries[i].length;
-  }
-  return out.join("\n\n");
-}
-
-/**
- * Our compaction summary as OpenCode replays it: a user message starting with
- * <conversation-checkpoint>, then OpenCode's own short preface ("The following
- * is a summary and serialized record…"), then our marker. A conversation that
- * merely mentions the marker (e.g. while working on this bridge) doesn't count.
- */
-export function isCompactionSummary(m: Msg): boolean {
-  if (m.role !== "user") return false;
-  const text = textOf(m).trimStart();
-  if (text.startsWith(COMPACTION_MARKER)) return true;
-  return text.startsWith("<conversation-checkpoint>") && text.slice(0, 600).includes(COMPACTION_MARKER);
-}
 
 export function hashUser(m: Msg): string {
   return createHash("sha256").update(JSON.stringify(m.content)).digest("hex");
@@ -81,28 +32,8 @@ export type Plan =
 /**
  * `prior`: OpenCode messages before the new user message (no system messages).
  * `seen`: user-message hashes agy has received, in order.
- * `reply`: signature of agy's reply to the last of them, when known.
  */
-export function plan(prior: Msg[], seen: string[], reply?: string): Plan {
-  // First turn after our own compaction: OpenCode replaced older history with a
-  // summary and kept a recent tail, but agy still holds the whole conversation.
-  // The tail agy saw is the end of `seen`, in order, and its last group holds
-  // agy's reply. Equal hashes alone are not enough: "continue" may be typed again
-  // and answered by another model. Everything after the tail is missed.
-  const c = findLastIndex(prior, isCompactionSummary);
-  if (c >= 0 && seen.length > 0 && !seen.includes(hashUser(prior[c]))) {
-    const after = prior.slice(c + 1);
-    const starts = after.flatMap((m, i) => m.role === "user" ? [i] : []);
-    const hashes = starts.map(i => hashUser(after[i]));
-    const signatures = replies(after);
-    let kept = Math.min(hashes.length, seen.length);
-    for (; kept > 0; kept--) {
-      const tail = seen.slice(-kept);
-      if (hashes.slice(0, kept).every((h, i) => h === tail[i]) && (!reply || signatures[kept - 1] === reply)) break;
-    }
-    return kept === starts.length ? { kind: "continue" } : { kind: "catch-up", missed: after.slice(starts[kept]) };
-  }
-
+export function plan(prior: Msg[], seen: string[]): Plan {
   const users = prior.map((m, i) => ({ m, i })).filter((x) => x.m.role === "user");
   const hashes = users.map((x) => hashUser(x.m));
   const isPrefix = seen.length <= hashes.length && seen.every((h, i) => h === hashes[i]);
@@ -138,7 +69,7 @@ export function checkpoint(missed: Msg[]): string {
   }
   return [
     "<conversation-checkpoint>",
-    "This part of the conversation happened without you (another model answered, or the history was edited). Use it as context; its tool calls have already run.",
+    "This part of the conversation happened without you (another model answered, or the history was edited or compacted). Use it as context; its tool calls have already run.",
     "",
     kept.join("\n\n"),
     "</conversation-checkpoint>",
@@ -161,9 +92,4 @@ function resultText(o: any): string {
 
 function clip(s: string, limit = RESULT_LIMIT) {
   return s.length > limit ? `${s.slice(0, limit)}\n…[truncated ${s.length - limit} chars]` : s;
-}
-
-function findLastIndex<T>(a: T[], f: (x: T) => boolean): number {
-  for (let i = a.length - 1; i >= 0; i--) if (f(a[i])) return i;
-  return -1;
 }
