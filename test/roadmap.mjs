@@ -120,6 +120,13 @@ try {
   await assert.rejects(request(provider, "missing", [first]), { code: "CLI_NOT_FOUND" });
   console.log("PASS authentication, rate limit, quota, startup, control and stream timeouts");
 
+  // A generate side request (e.g. /goal's reviewer) is not an agent turn and stays out of the metrics.
+  await provider.shutdown();
+  provider = createAntigravity(options, dir);
+  const rowsBefore = readFileSync(metricsFile, "utf8");
+  await provider.languageModel("gemini-4-neon").doGenerate({ headers: { [KIND_HEADER]: "generate", "x-opencode-session-id": "child" }, prompt: [user("judge")] });
+  assert.equal(readFileSync(metricsFile, "utf8"), rowsBefore, "generate requests write no metrics");
+
   const raw = readFileSync(metricsFile, "utf8");
   assert.doesNotMatch(raw, /SECRET|inspect-result|marker|AGY_BRIDGE|sessionId|AQ==/i);
   const rows = raw.trim().split("\n").map(line => JSON.parse(line));

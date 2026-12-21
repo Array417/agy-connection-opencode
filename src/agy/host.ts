@@ -232,8 +232,9 @@ export class AgyHost {
    * A side request that is not part of the conversation (OpenCode "generate"):
    * a new ACP session with no tools, not saved, closed when its turn ends.
    * It never touches the main session, so that session needs no rebuild.
+   * Not an agent turn, so it writes no passive metrics.
    */
-  async oneShot(cwd: string, system: string, model: string, thought: string | undefined, blocks: unknown[], metrics?: TurnMetrics) {
+  async oneShot(cwd: string, system: string, model: string, thought: string | undefined, blocks: unknown[]) {
     await this.start();
     const meta = system ? { _meta: { antigravity: { systemPrompt: { append: system } } } } : {};
     const { sessionId } = await this.acp!.request("session/new", { cwd, mcpServers: [], ...meta });
@@ -247,9 +248,8 @@ export class AgyHost {
     const done = () => void this.close(s, "one-shot finished");
     try {
       await this.setModel(s, model, thought);
-      return { session: s, events: this.prompt(s, blocks, [], [], done, metrics) };
+      return { session: s, events: this.prompt(s, blocks, [], [], done) };
     } catch (error) {
-      metrics?.finish("error");
       done();
       throw error;
     }

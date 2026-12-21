@@ -70,7 +70,7 @@ mkdir -p ~/.gemini/config/agents && cp agents/opencode-bridge.md agents/opencode
 npm run metrics -- /absolute/path/metrics.jsonl
 ```
 
-每個主回合寫入一行 JSON；不另發模型請求，不寫提示詞、工具名稱、參數、回應、憑證或會話 ID。報表列出回合數、保溫比例、錯誤率、輸入與輸出用量、快取命中率、平均耗時、P50 及 P95。記錄只追加，可在外掛停止時自行封存。
+每個主回合寫入一行 JSON；`generate` 等附帶請求不計入。不另發模型請求，不寫提示詞、工具名稱、參數、回應、憑證或會話 ID。報表列出回合數、保溫比例、錯誤率、輸入與輸出用量、快取命中率、平均耗時、P50 及 P95。記錄只追加，可在外掛停止時自行封存。
 
 `cold` 是尚未啟動程序，`new` 是在已有程序另開會話，`warm` 是沿用會話，`resume` 是恢復會話，`setup` 是尚未完成準備。TTFT 從供應商接到請求量至首個文字片段。工具耗時從 MCP 呼叫到結果交回，再量至下一次文字、推理或工具活動，包含等候操作及授權；不同於固定測試工具的 benchmark。
 

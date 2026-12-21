@@ -152,7 +152,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
     if (prior.length) blocks.unshift({ type: "text", text: checkpoint(prior) }, ...checkpointFiles(prior).map(fileBlock));
     const variant = options.headers?.[VARIANT_HEADER];
     const { session, events } = await this.host.oneShot(cwd, system, this.model,
-      variant && variant !== "default" ? variant : this.thought, blocks, this.host.metrics());
+      variant && variant !== "default" ? variant : this.thought, blocks);
     this.host.watchAbort(session, events, options.abortSignal);
     const cancel = () => { if (session.events === events) this.host.cancel(session); };
     return { stream: toStream(events, warnings, cancel, message => this.host.log(`session ${session.key}: ${message}`)) };
