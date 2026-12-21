@@ -5,11 +5,14 @@ export const VARIANT_HEADER = "x-agy-bridge-variant";
 
 type SystemPart = { type: "text"; text: string; metadata?: Record<string, unknown> };
 
-/** OpenCode 2.5 puts the resolved role (or its default prompt) before keyed instructions. */
+/**
+ * parts[0] is OpenCode's resolved agent role, or its default prompt when the
+ * agent has none. It is always dropped and replaced by `role` (the resolved
+ * agent's own system text), so no prompt text has to be recognised.
+ */
 export function agySystem(parts: SystemPart[], role?: string): SystemPart[] {
-  return parts.flatMap((part, index) => {
-    if (index === 0 && !role && !part.metadata &&
-        part.text.startsWith("You are an AI agent running in OpenCode, a coding agent harness.")) return [];
+  const head: SystemPart[] = role ? [{ type: "text", text: role }] : [];
+  return head.concat(parts.slice(1).flatMap(part => {
     const meta = part.metadata?.experimental;
     if (!meta || typeof meta !== "object" || !("instructions" in meta)) return [part];
     const sources = meta.instructions;
@@ -25,5 +28,5 @@ export function agySystem(parts: SystemPart[], role?: string): SystemPart[] {
       text: kept.map(s => s.text).join("\n\n"),
       metadata: { ...part.metadata, experimental: { ...meta, instructions: kept } },
     }];
-  });
+  }));
 }

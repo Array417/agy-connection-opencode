@@ -68,16 +68,22 @@ const u = (t) => ({ role: "user", content: [{ type: "text", text: t }] });
 const a = (t) => ({ role: "assistant", content: [{ type: "text", text: t }] });
 const h = (...ms) => ms.map(hashUser);
 
-const builtin = { type: "text", text: "You are an AI agent running in OpenCode, a coding agent harness. Help the user." };
+// parts[0] is dropped whatever its text says; the role comes from the resolved agent.
+const head = { type: "text", text: "Some future default prompt wording that matches nothing." };
 const sources = ["core/date", "project/AGENTS.md", "core/environment", "skills", "mcp", "custom/date"].map(key => ({ key, text: `from ${key}` }));
 const instructions = { type: "text", text: sources.map(s => s.text).join("\n\n"), metadata: { experimental: { instructions: sources } } };
 const extra = { type: "text", text: "Extra plugin instructions" };
-const filtered = agySystem([builtin, instructions, extra]);
-assert.deepEqual(filtered.map(p => p.text), ["from project/AGENTS.md\n\nfrom skills\n\nfrom mcp\n\nfrom custom/date", extra.text]);
-assert.deepEqual(filtered[0].metadata.experimental.instructions, [sources[1], ...sources.slice(3)]);
+const kept = "from project/AGENTS.md\n\nfrom skills\n\nfrom mcp\n\nfrom custom/date";
+for (const role of [undefined, ""]) {
+  const filtered = agySystem([head, instructions, extra], role);
+  assert.deepEqual(filtered.map(p => p.text), [kept, extra.text]);
+  assert.deepEqual(filtered[0].metadata.experimental.instructions, [sources[1], ...sources.slice(3)]);
+}
+assert.deepEqual(agySystem([head, instructions, extra], "ROLE").map(p => p.text), ["ROLE", kept, extra.text]);
+// Metadata that no longer matches the text keeps the whole part.
 const edited = { ...instructions, text: "An earlier hook replaced this text." };
-assert.deepEqual(agySystem([builtin, edited], builtin.text), [builtin, edited]);
-assert.deepEqual(agySystem([extra]), [extra]);
+assert.deepEqual(agySystem([head, edited], "ROLE"), [{ type: "text", text: "ROLE" }, edited]);
+assert.deepEqual(agySystem([head, extra]), [extra]);
 
 // Normal flow.
 assert.deepEqual(plan([u("1"), a("x")], h(u("1"))), { kind: "continue" });
