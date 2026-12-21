@@ -2,7 +2,7 @@
 
 > **非官方專案。** 這是社群專案，與 Google、Antigravity 團隊及 OpenCode 團隊無關，也未獲他們認可。外掛只透過官方 `agy acp` 介面使用 agy，以 agy 自己的登入執行，不會讀取或保存登入權杖。使用者須自行遵守 Google Antigravity 的服務條款及使用政策。
 
-[開發路線圖及驗收範圍](ROADMAP.md)
+[開發路線圖及驗收範圍](docs/ROADMAP.md)
 
 這個 OpenCode 供應商外掛透過官方 Antigravity CLI（`agy acp`）執行模型，運作方式與 OpenCode 的 Claude Agent 供應商呼叫 `claude` 相同。
 
