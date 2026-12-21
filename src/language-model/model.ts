@@ -8,7 +8,7 @@ import type { LanguageModelV3, LanguageModelV3CallOptions, SharedV3Warning } fro
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import type { AgyHost } from "../agy/host.js";
-import { sessionKey, type EventQueue } from "../agy/session.js";
+import { legacySessionKey, sessionKey, type EventQueue } from "../agy/session.js";
 import { checkpoint, checkpointFiles, hashUser } from "../context/history.js";
 import { KIND_HEADER, VARIANT_HEADER } from "../context/instructions.js";
 import { toolSchemaSection } from "../tools/schema.js";
@@ -93,7 +93,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
       tools.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
       const fullSystem = [system, toolSchemaSection(tools)].filter(Boolean).join("\n\n");
       const sig = createHash("sha1").update(JSON.stringify([fullSystem, tools])).digest("hex").slice(0, 12);
-      const legacyKey = createHash("sha256").update(JSON.stringify([sessionID, cwd, this.model])).digest("hex");
+      const legacyKey = legacySessionKey(sessionID, cwd, this.model);
       const cfg = { tools, system: fullSystem, cwd, sig, legacyKey };
 
       const prior = prompt.slice(0, -1).filter((m, i) => m.role !== "system" && !isToolMedia(prompt, i));
@@ -135,9 +135,10 @@ export class AgyLanguageModel implements LanguageModelV3 {
 
   /**
    * OpenCode "generate" (e.g. /goal's reviewer, code mode's llm()): a side
-   * request whose answer is not part of the conversation. Answered in a one-off
-   * agy session so the main session stays in line with OpenCode's history; the
-   * history comes as a checkpoint. Code mode may send no session ID.
+   * request whose answer is not part of the conversation. Answered in a fork of
+   * the main agy session when possible (full native context, see host.fork());
+   * otherwise in a one-off agy session with the history as a checkpoint. Neither
+   * changes the main session. Code mode may send no session ID.
    */
   private async generate(options: LanguageModelV3CallOptions, warnings: SharedV3Warning[]) {
     options.abortSignal?.throwIfAborted();
@@ -148,11 +149,18 @@ export class AgyLanguageModel implements LanguageModelV3 {
     const cwd = sessionID ? await this.cwd(sessionID) : tmpdir();
     const system = prompt.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
     const prior = prompt.slice(0, -1).filter((m, i) => m.role !== "system" && !isToolMedia(prompt, i));
-    const blocks = userBlocks(last);
-    if (prior.length) blocks.unshift({ type: "text", text: checkpoint(prior) }, ...checkpointFiles(prior).map(fileBlock));
     const variant = options.headers?.[VARIANT_HEADER];
-    const { session, events } = await this.host.oneShot(cwd, system, this.model,
-      variant && variant !== "default" ? variant : this.thought, blocks);
+    const thought = variant && variant !== "default" ? variant : this.thought;
+    let side;
+    if (sessionID) {
+      side = await this.host.fork(sessionKey(sessionID, cwd), legacySessionKey(sessionID, cwd, this.model), cwd, prior, last, this.model, thought);
+    } else this.host.log("generate: one-shot (no session ID)");
+    if (!side) {
+      const blocks = userBlocks(last);
+      if (prior.length) blocks.unshift({ type: "text", text: checkpoint(prior) }, ...checkpointFiles(prior).map(fileBlock));
+      side = await this.host.oneShot(cwd, system, this.model, thought, blocks);
+    }
+    const { session, events } = side;
     this.host.watchAbort(session, events, options.abortSignal);
     const cancel = () => { if (session.events === events) this.host.cancel(session); };
     return { stream: toStream(events, warnings, cancel, message => this.host.log(`session ${session.key}: ${message}`)) };

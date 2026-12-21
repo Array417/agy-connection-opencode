@@ -1,7 +1,8 @@
 // No agy, no quota: history planning and request refusal.
 import assert from "node:assert/strict";
 import { agySystem, KIND_HEADER } from "../dist/context/instructions.js";
-import { checkpoint, checkpointFiles, hashUser, plan } from "../dist/context/history.js";
+import { checkpoint, checkpointFiles, decide, hashUser, plan } from "../dist/context/history.js";
+import { fingerprints, replySignature } from "../dist/context/fingerprint.js";
 import { createAntigravity } from "../dist/index.js";
 import { EventQueue } from "../dist/agy/session.js";
 import { toStream, toUsage } from "../dist/language-model/stream.js";
@@ -95,6 +96,23 @@ assert.equal(plan([u("1b"), a("x")], h(u("1"), u("2"))).kind, "restart");
 const compacted = plan([u("summary"), u("2"), a("y")], h(u("1"), u("2"), u("compact")));
 assert.equal(compacted.kind, "restart");
 assert.equal(compacted.missed.length, 3);
+
+// decide(): plan() plus edited groups and replaced replies, as agy saved them after turn 2.
+{
+  const prior = [u("1"), a("x"), u("2"), a("y")];
+  const known = { seen: h(u("1"), u("2")), fingerprints: fingerprints(prior.slice(0, 2)), reply: replySignature("y") };
+  assert.deepEqual(decide(known, prior), { kind: "continue" });
+  assert.deepEqual(decide(undefined, prior), plan(prior, []));
+  assert.equal(decide(known, [...prior, u("3"), a("z")]).kind, "catch-up");
+  // A user message edited: plan() restarts.
+  assert.equal(decide(known, [u("1b"), a("x"), u("2"), a("y")]).kind, "restart");
+  // agy's last reply replaced by another model; user messages unchanged.
+  assert.equal(plan([u("1"), a("x"), u("2"), a("OTHER")], known.seen).kind, "continue");
+  assert.equal(decide(known, [u("1"), a("x"), u("2"), a("OTHER")]).kind, "restart");
+  // An earlier reply edited; user messages unchanged.
+  assert.equal(plan([u("1"), a("EDITED"), u("2"), a("y")], known.seen).kind, "continue");
+  assert.deepEqual(decide(known, [u("1"), a("EDITED"), u("2"), a("y")]), { kind: "restart", missed: [u("1"), a("EDITED"), u("2"), a("y")] });
+}
 
 // Missed attachments: user messages only, the newest 4, oldest first.
 const file = (n) => ({ type: "file", mediaType: "image/png", filename: `${n}.png`, data: "AA==" });

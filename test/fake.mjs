@@ -12,6 +12,7 @@ const fake = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-agy
 chmodSync(fake, 0o755);
 const dir = mkdtempSync(join(tmpdir(), "agy-fake-test-"));
 process.env.FAKE_AGY_STATE = join(dir, "fake-state");
+process.env.FAKE_FORK_LOG = join(dir, "forks.jsonl");
 const logs = [];
 const base = { agyPath: fake, appDataDir: false, stateFile: join(dir, "sessions.json"), log: (m) => logs.push(m) };
 // Each distinct settings object gets its own host (= its own agy process).
@@ -231,28 +232,182 @@ ok("agent switch resumes with new system prompt");
   ok("checkpoint keeps missed user attachments");
 }
 
+// OpenCode "generate" (e.g. /goal's reviewer, code mode's llm()): a fork of the idle
+// main session, or else a one-off session with the history as a checkpoint.
+const generate = (model, key, history, text) => turn(model, { key, history: [...history], text, kind: "generate" });
+const logged = (start, text) => logs.slice(start).some(line => line.includes(text));
+const forks = () => readFileSync(process.env.FAKE_FORK_LOG, "utf8").trim().split("\n").map(line => JSON.parse(line));
+/** A generate request with only a system prompt and one user message (code mode's llm()). */
+async function stateless(model, key) {
+  const headers = { [KIND_HEADER]: "generate", ...(key ? { "x-opencode-session-id": key } : {}) };
+  const { stream } = await model.doStream({ prompt: [{ role: "system", content: "SYS-G" }, { role: "user", content: txt("SYSTEM") }], headers });
+  let text = "";
+  for await (const p of stream) if (p.type === "text-delta") text += p.delta;
+  return text;
+}
+
 {
-  // OpenCode "generate" (e.g. /goal's reviewer): a one-off agy session with the history as a checkpoint.
+  // (a) The idle main session is forked: agy's own context, no checkpoint, no tools,
+  // the main session's system prompt, and the main session is left as it was.
   const key = "generate";
   const history = [];
   await turn(lm, { key, history, text: "Remember GOAL-MARKER" });
+  const mainSystem = (await turn(lm, { key, history, text: "SYSTEM" })).out;
   const saved = readFileSync(base.stateFile, "utf8");
   const start = logs.length;
-  const judged = await turn(lm, { key, history: [...history], text: "RECALL", kind: "generate" });
-  assert.match(judged.out, /^<conversation-checkpoint>[\s\S]*GOAL-MARKER/);
+  const judged = await generate(lm, key, history, "RECALL");
+  assert.equal(judged.out, "Remember GOAL-MARKER | SYSTEM");
   assert.equal(judged.calls, 0);
-  assert.ok(logs.slice(start).some(line => line.includes("close acp (one-shot finished)")));
-  assert.equal(readFileSync(base.stateFile, "utf8"), saved, "the one-off session is not saved");
-  // The main session did not see the side request and continues warm.
+  assert.ok(logged(start, "generate: forked from") && logged(start, "close acp (fork finished)"));
+  const request = forks().at(-1);
+  assert.deepEqual(request.mcpServers, []);
+  assert.equal(request._meta?.antigravity?.systemPrompt, undefined, "the fork keeps the main session's system prompt");
+  assert.equal((await generate(lm, key, history, "SYSTEM")).out, mainSystem);
+  assert.equal(readFileSync(base.stateFile, "utf8"), saved, "the fork is not saved");
   const after = await turn(lm, { key, history, text: "RECALL" });
-  assert.equal(after.out, "Remember GOAL-MARKER");
-  assert.ok(!logs.slice(start).some(line => /history diverged|config changed/.test(line)));
-  // Code mode's llm() may send no session ID.
-  const { stream } = await lm.doStream({ prompt: [{ role: "system", content: "SYS-G" }, { role: "user", content: txt("SYSTEM") }], headers: { [KIND_HEADER]: "generate" } });
-  let text = "";
-  for await (const p of stream) if (p.type === "text-delta") text += p.delta;
-  assert.equal(text, "SYS-G");
-  ok("generate runs in a one-off session without tools, leaving the main session warm");
+  assert.equal(after.out, "Remember GOAL-MARKER | SYSTEM");
+  assert.ok(!logs.slice(start).some(line => /history diverged|config changed|close acp \((idle|deleted)/.test(line)));
+  ok("generate forks the idle main session: native context, its system prompt, no tools, main session unchanged");
+
+  // (f) Turns another model answered reach the fork as a checkpoint before the request.
+  const caughtUp = [...history, { role: "user", content: txt("OTHER-Q") }, { role: "assistant", content: txt("OTHER-A") }];
+  const s2 = logs.length;
+  const late = await generate(lm, key, caughtUp, "RECALL");
+  assert.ok(logged(s2, "forked from") && logged(s2, "(catch-up)"));
+  assert.match(late.out, /^Remember GOAL-MARKER \| SYSTEM \| RECALL \| <conversation-checkpoint>[\s\S]*OTHER-Q[\s\S]*OTHER-A[\s\S]*<\/conversation-checkpoint>$/);
+  assert.doesNotMatch(late.out.slice(late.out.indexOf("<conversation-checkpoint>")), /GOAL-MARKER/);
+  ok("a fork of a session another model continued gets the missed turns as a checkpoint");
+
+  // (j) Code mode's llm() with a session ID: nothing of the conversation, so no fork.
+  const s3 = logs.length;
+  assert.equal(await stateless(lm, key), "SYS-G");
+  assert.ok(logged(s3, "generate: one-shot (history diverged)"));
+  // (d) Code mode's llm() may send no session ID.
+  assert.equal(await stateless(lm), "SYS-G");
+  assert.ok(logged(s3, "generate: one-shot (no session ID)"));
+  ok("stateless generate requests run in a one-off session with their own system prompt");
+
+  // (k) A deleted OpenCode session has nothing to fork.
+  await p1.remove(key);
+  const s4 = logs.length;
+  const orphan = await generate(lm, key, history, "RECALL");
+  assert.match(orphan.out, /^<conversation-checkpoint>[\s\S]*GOAL-MARKER/);
+  assert.ok(logged(s4, "generate: one-shot (no main session)"));
+  ok("generate for a deleted session runs in a one-off session");
+}
+
+{
+  // (c) Diverged history: the fork would carry the wrong conversation.
+  const key = "generate-diverged";
+  const history = [];
+  await turn(lm, { key, history, text: "first" });
+  await turn(lm, { key, history, text: "second" });
+  const edit = (i, text) => history.map((m, j) => j === i ? { ...m, content: txt(text) } : m);
+  for (const [why, edited] of [
+    ["user message edited", edit(0, "EDITED")],
+    ["last reply replaced by another model", edit(3, "OTHER_REPLY")],
+    ["earlier reply edited, user messages unchanged", edit(1, "EDITED_REPLY")],
+  ]) {
+    const start = logs.length;
+    const r = await generate(lm, key, edited, "RECALL");
+    assert.ok(logged(start, "generate: one-shot (history diverged)"), why);
+    assert.match(r.out, /^<conversation-checkpoint>/, why);
+  }
+  const start = logs.length;
+  await turn(lm, { key, history, text: "RECALL" });
+  assert.ok(!logged(start, "history diverged"), "side requests leave the main session alone");
+  ok("generate with diverged history runs in a one-off session");
+}
+
+{
+  // (b) A turn waiting for OpenCode's tool result is busy: no fork, and no waiting
+  // (code mode's llm() may come from that very tool).
+  const key = "generate-busy";
+  const history = [];
+  await turn(lm, { key, history, text: "hello" });
+  const prompt = [{ role: "system", content: "SYS-A" }, ...history, { role: "user", content: txt('CALL read {"filePath":"/busy"}') }];
+  const headers = { "x-opencode-session-id": key, [KIND_HEADER]: "primary" };
+  const calls = [];
+  for await (const p of (await lm.doStream({ prompt, tools: [READ], headers })).stream) if (p.type === "tool-call") calls.push(p);
+  const start = logs.length;
+  const side = await generate(lm, key, history, "RECALL");
+  assert.ok(logged(start, "generate: one-shot (main session busy)"));
+  assert.match(side.out, /^<conversation-checkpoint>/);
+  prompt.push({ role: "assistant", content: calls.map(c => ({ type: "tool-call", toolCallId: c.toolCallId, toolName: c.toolName, input: JSON.parse(c.input) })) });
+  prompt.push({ role: "tool", content: calls.map(c => ({ type: "tool-result", toolCallId: c.toolCallId, toolName: c.toolName, output: { type: "text", value: "busy-result" } })) });
+  let out = "";
+  for await (const p of (await lm.doStream({ prompt, tools: [READ], headers })).stream) if (p.type === "text-delta") out += p.delta;
+  assert.equal(out, "RESULT:busy-result");
+  history.push(...prompt.slice(-3), { role: "assistant", content: txt(out) });
+
+  // (h) A turn still setting up (lease taken, no prompt yet) is busy too.
+  const pending = turn(lm, { key, history: [...history], text: "slow setup", variant: "slow" });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const s2 = logs.length;
+  await generate(lm, key, history, "RECALL");
+  assert.ok(logged(s2, "generate: one-shot (main session busy)"));
+  assert.equal((await pending).out, "ECHO:slow setup");
+  ok("generate does not fork or wait for a busy main session");
+}
+
+{
+  // (g) After a failed and after a cancelled turn the main session can be forked again;
+  // after a cancel agy was stopped, so the fork comes from the saved session.
+  const key = "generate-after";
+  const history = [];
+  await turn(lm, { key, history, text: "hello" });
+  const failed = await turn(lm, { key, history, text: "FAIL_PROMPT" });
+  assert.ok(failed.error);
+  let start = logs.length;
+  await generate(lm, key, history, "RECALL");
+  assert.ok(logged(start, "generate: forked from"), "after an error");
+
+  const pc = providerWith({ cancelGraceMs: 300 });
+  const cancelled = [];
+  await turn(pc.languageModel("gemini-4-neon"), { key: "generate-cancel", history: cancelled, text: "hello" });
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 200);
+  assert.ok((await turn(pc.languageModel("gemini-4-neon"), { key: "generate-cancel", history: cancelled, text: "HANG", signal: ac.signal })).error);
+  start = logs.length;
+  const r = await generate(pc.languageModel("gemini-4-neon"), "generate-cancel", cancelled, "RECALL");
+  assert.ok(logged(start, "generate: forked from"), "after a cancel");
+  assert.match(r.out, /^hello \| /);
+  await pc.shutdown();
+  ok("generate forks again after a failed or cancelled main turn, also from a closed session");
+}
+
+{
+  // (e) When session/fork fails, the request still succeeds in a one-off session.
+  process.env.FAKE_NO_FORK = "1";
+  const pf = providerWith({ idleMs: 298_000 });
+  const history = [];
+  await turn(pf.languageModel("gemini-4-neon"), { key: "no-fork", history, text: "Remember NOFORK-MARKER" });
+  delete process.env.FAKE_NO_FORK;
+  const start = logs.length;
+  const r = await generate(pf.languageModel("gemini-4-neon"), "no-fork", history, "RECALL");
+  assert.ok(logged(start, "generate: one-shot (fork failed"));
+  assert.match(r.out, /^<conversation-checkpoint>[\s\S]*NOFORK-MARKER/);
+  await pf.shutdown();
+  ok("a failed fork falls back to a one-off session");
+}
+
+{
+  // (i) The main session is held only while agy copies it, not while the fork answers.
+  process.env.FAKE_SLOW_FORK = "300";
+  const ps = providerWith({ idleMs: 297_000 });
+  const model = ps.languageModel("gemini-4-neon");
+  const history = [];
+  await turn(model, { key: "slow-fork", history, text: "hello" });
+  delete process.env.FAKE_SLOW_FORK;
+  const t0 = Date.now();
+  const side = generate(model, "slow-fork", history, "SLOW").then(() => Date.now() - t0);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const main = turn(model, { key: "slow-fork", history, text: "next" }).then(() => Date.now() - t0);
+  const [sideMs, mainMs] = await Promise.all([side, main]);
+  assert.ok(mainMs >= 250, `the main turn waited for session/fork (${mainMs} ms)`);
+  assert.ok(mainMs < sideMs, `the main turn did not wait for the fork's answer (${mainMs} vs ${sideMs} ms)`);
+  await ps.shutdown();
+  ok("the main session is held during session/fork only");
 }
 
 // 8. Proactive compaction: over compactAt, agy's /compact runs before the turn.

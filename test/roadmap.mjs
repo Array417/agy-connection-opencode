@@ -123,8 +123,13 @@ try {
   // A generate side request (e.g. /goal's reviewer) is not an agent turn and stays out of the metrics.
   await provider.shutdown();
   provider = createAntigravity(options, dir);
+  await request(provider, "judged", [user("hello")]);
   const rowsBefore = readFileSync(metricsFile, "utf8");
-  await provider.languageModel("gemini-4-neon").doGenerate({ headers: { [KIND_HEADER]: "generate", "x-opencode-session-id": "child" }, prompt: [user("judge")] });
+  const start = logs.length;
+  const generate = (id, prompt) => provider.languageModel("gemini-4-neon").doGenerate({ headers: { [KIND_HEADER]: "generate", "x-opencode-session-id": id }, prompt });
+  await generate("child", [user("judge")]); // deleted above: one-off session
+  await generate("judged", [user("hello"), text("assistant", "ECHO:hello"), user("judge")]); // fork of the main session
+  for (const path of ["generate: one-shot", "generate: forked from"]) assert.ok(logs.slice(start).some(line => line.includes(path)), path);
   assert.equal(readFileSync(metricsFile, "utf8"), rowsBefore, "generate requests write no metrics");
 
   const raw = readFileSync(metricsFile, "utf8");

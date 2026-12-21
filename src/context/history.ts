@@ -1,7 +1,9 @@
 // Keeps agy's transcript in line with OpenCode's history (OpenCode is the source of truth).
 //
-// agy cannot load history it did not write, and it cannot fork at a position
-// (it announces no ACP cursors). So, like OpenCode's Claude provider:
+// agy cannot load history it did not write. agy 1.6.1 can fork a whole session
+// (used for OpenCode "generate" requests) but announces no ACP cursors; its
+// private per-turn fork (`_meta.jetbrains.air.fork`) is not used here. So, like
+// OpenCode's Claude provider:
 //  - we remember which OpenCode user messages agy has received (`seen`), in
 //    order, and a signature of agy's last reply (see fingerprint.ts);
 //  - messages agy missed (another model answered) are sent once, wrapped in
@@ -11,6 +13,7 @@
 //    and gets the whole history as a checkpoint.
 import { createHash } from "node:crypto";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
+import { fingerprints, replies } from "./fingerprint.js";
 
 export type Msg = LanguageModelV3Prompt[number];
 
@@ -42,6 +45,25 @@ export function plan(prior: Msg[], seen: string[]): Plan {
   if (seen.length === hashes.length) return { kind: "continue" };
   // Start at the first user message agy has not received.
   return { kind: "catch-up", missed: prior.slice(users[seen.length].i) };
+}
+
+/** What agy saved with its session: user hashes, group fingerprints and its last reply. */
+export interface Known {
+  seen?: string[];
+  fingerprints?: string[];
+  reply?: string;
+}
+
+/**
+ * `plan()` against what agy saw, also restarting when a saved group was edited
+ * (e.g. an assistant reply or tool result) or another model replaced agy's last reply.
+ */
+export function decide(known: Known | undefined, prior: Msg[], groups = fingerprints(prior)): Plan {
+  const changed = known?.fingerprints?.some((hash, i) => groups[i] !== hash);
+  // agy's last reply is the group after those saved with it; another model may have replaced it.
+  const last = known?.fingerprints && known.reply ? replies(prior)[known.fingerprints.length] : undefined;
+  if (changed || (last !== undefined && last !== known?.reply)) return { kind: "restart", missed: prior };
+  return plan(prior, known?.seen ?? []);
 }
 
 // Missed attachments are sent as real blocks, but only the newest few: many

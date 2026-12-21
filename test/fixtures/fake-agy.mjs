@@ -13,8 +13,12 @@
 //   /compact            reset the transcript, reply "compacted"
 //   anything else       reply "ECHO:<text>"
 // After each normal turn it reports usage_update.used = transcript chars * $FAKE_AGY_SCALE.
+// session/fork copies a live or saved session's transcript and system prompt (a new
+// systemPrompt.append replaces it). It appends its params to $FAKE_FORK_LOG, waits
+// $FAKE_SLOW_FORK ms, and fails when $FAKE_NO_FORK is set. The config value "slow"
+// takes 300 ms to set.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -182,6 +186,7 @@ async function prompt(params) {
 const handlers = {
   initialize: () => ({ protocolVersion: 1, agentCapabilities: {
     loadSession: true, promptCapabilities: { image: true, embeddedContext: true },
+    sessionCapabilities: { resume: {}, close: {}, fork: {} },
     _meta: { antigravity: { systemPrompt: { append: !process.env.FAKE_NO_APPEND } } },
   }, agentInfo: { name: "fake-agy" } }),
   "session/new": (p) => {
@@ -194,14 +199,25 @@ const handlers = {
     open(p.sessionId, p, JSON.parse(readFileSync(file(p.sessionId), "utf8")));
     return {};
   },
+  "session/fork": async (p) => {
+    if (process.env.FAKE_FORK_LOG) appendFileSync(process.env.FAKE_FORK_LOG, JSON.stringify(p) + "\n");
+    if (process.env.FAKE_SLOW_FORK) await new Promise((resolve) => setTimeout(resolve, Number(process.env.FAKE_SLOW_FORK)));
+    if (process.env.FAKE_NO_FORK) throw { code: -32603, message: "fork unavailable" };
+    const source = live.get(p.sessionId) ?? (existsSync(file(p.sessionId)) ? JSON.parse(readFileSync(file(p.sessionId), "utf8")) : undefined);
+    if (!source) throw { code: -32002, message: `Session not found: ${p.sessionId}` };
+    const id = `fake-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    open(id, p, { transcript: [...source.transcript], system: source.system });
+    return { sessionId: id };
+  },
   "session/close": (p) => {
     if (process.env.FAKE_CLOSE_FILE && live.has(p.sessionId)) writeFileSync(process.env.FAKE_CLOSE_FILE, p.sessionId);
     live.get(p.sessionId)?.mcp?.proc.kill();
     live.delete(p.sessionId);
     return {};
   },
-  "session/set_config_option": (p) => {
+  "session/set_config_option": async (p) => {
     const s = live.get(p.sessionId);
+    if (p.value === "slow") await new Promise((resolve) => setTimeout(resolve, 300));
     if (p.value === "fail-once" && !s.failedEffort) {
       s.failedEffort = true;
       throw new Error("effort unavailable");

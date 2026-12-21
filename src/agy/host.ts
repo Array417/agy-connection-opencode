@@ -9,9 +9,10 @@ import { JsonRpcPeer } from "./jsonrpc.js";
 import { DEFAULT_APP_DATA_DIR, killGroup, spawnAgy } from "./process.js";
 import { EventQueue, openSession, sessionKey, type Session, type SessionConfig } from "./session.js";
 import { SessionStore } from "./store.js";
-import { plan, type Msg } from "../context/history.js";
-import { fingerprints, replies, replySignature } from "../context/fingerprint.js";
+import { checkpoint, checkpointFiles, decide, plan, type Msg } from "../context/history.js";
+import { fingerprints, replySignature } from "../context/fingerprint.js";
 import { AgyError, spawnError } from "../language-model/agy-error.js";
+import { fileBlock, userBlocks } from "../language-model/messages.js";
 import { TurnMetrics } from "../metrics/collector.js";
 import { McpServer } from "../tools/server.js";
 import { permissionResponse } from "../tools/permissions.js";
@@ -195,12 +196,7 @@ export class AgyHost {
     const live = this.sessions.get(key);
     const known = live ?? this.store.lookup(key, cfg.legacyKey);
     const groups = fingerprints(prior);
-    const seen = known?.seen ?? [];
-    const changed = known?.fingerprints?.some((hash, i) => groups[i] !== hash);
-    // agy's last reply is the group after those saved with it; another model may have replaced it.
-    const last = known?.fingerprints && known.reply ? replies(prior)[known.fingerprints.length] : undefined;
-    const history = changed || (last !== undefined && last !== known?.reply)
-      ? { kind: "restart" as const, missed: prior } : plan(prior, seen);
+    const history = decide(known, prior, groups);
     const forceNew = history.kind === "restart";
     if (live && live.sig === cfg.sig && !forceNew) {
       clearTimeout(live.idleTimer);
@@ -238,14 +234,67 @@ export class AgyHost {
     await this.start();
     const meta = system ? { _meta: { antigravity: { systemPrompt: { append: system } } } } : {};
     const { sessionId } = await this.acp!.request("session/new", { cwd, mcpServers: [], ...meta });
+    return this.sideTurn("one-shot", sessionId, cwd, model, thought, blocks);
+  }
+
+  /**
+   * A "generate" request answered in a fork of the main session, which has agy's
+   * full native context and keeps the main session's system prompt. The fork is
+   * a side session like oneShot()'s. Returns undefined, for oneShot(), when the
+   * main session is unknown, deleted, busy (waiting could deadlock: code mode's
+   * llm() may come from a tool of the running turn), its history diverged, or
+   * session/fork fails. The main session is held only while agy copies it.
+   */
+  async fork(key: string, legacyKey: string, cwd: string, prior: Msg[], last: Msg, model: string, thought?: string) {
+    await this.start();
+    // No await between these checks and acquire() claiming the slot.
+    const source = this.forkSource(key, legacyKey, prior);
+    if (typeof source === "string") {
+      this.log(`generate: one-shot (${source})`);
+      return undefined;
+    }
+    const release = await this.acquire(key, cwd);
+    let sessionId: string;
+    try {
+      ({ sessionId } = await this.acp!.request("session/fork", { sessionId: source.acpId, cwd, mcpServers: [] }));
+    } catch (error: any) {
+      this.log(`generate: one-shot (fork failed: ${error?.message ?? error})`);
+      return undefined;
+    } finally {
+      release();
+    }
+    const { history } = source;
+    this.log(`generate: forked from ${key} (${history.kind})`);
+    const blocks = userBlocks(last);
+    if (history.kind === "catch-up" && history.missed.length) {
+      blocks.unshift({ type: "text", text: checkpoint(history.missed) }, ...checkpointFiles(history.missed).map(fileBlock));
+    }
+    return this.sideTurn("fork", sessionId, cwd, model, thought, blocks);
+  }
+
+  /** The main session to fork and its plan, or why not to fork. Synchronous. */
+  private forkSource(key: string, legacyKey: string, prior: Msg[]) {
+    if (this.removed.has(key)) return "deleted";
+    const live = this.sessions.get(key);
+    if (this.turns.has(key) || live?.events) return "main session busy";
+    let known;
+    try { known = live ?? this.store.lookup(key, legacyKey); } catch { return "state file unreadable"; }
+    if (!known) return "no main session";
+    const history = decide(known, prior);
+    if (history.kind === "restart") return "history diverged";
+    return { acpId: known.acpId, history };
+  }
+
+  /** Runs one turn in an unsaved side session, then closes it. */
+  private async sideTurn(kind: string, sessionId: string, cwd: string, model: string, thought: string | undefined, blocks: unknown[]) {
     const s: Session = {
-      key: `one-shot:${sessionId}`, acpId: sessionId, serverName: "", socketToken: randomBytes(32).toString("hex"),
+      key: `${kind}:${sessionId}`, acpId: sessionId, serverName: "", socketToken: randomBytes(32).toString("hex"),
       toolNames: new Set(), cwd, sig: "", seen: [], held: new Map(), ephemeral: true,
     };
     this.sessions.set(s.key, s);
     this.byAcpId.set(s.acpId, s);
     this.log(`session ${s.key}: new acp`);
-    const done = () => void this.close(s, "one-shot finished");
+    const done = () => void this.close(s, `${kind} finished`);
     try {
       await this.setModel(s, model, thought);
       return { session: s, events: this.prompt(s, blocks, [], [], done) };

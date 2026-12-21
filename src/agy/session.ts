@@ -8,6 +8,11 @@ export function sessionKey(id: string, cwd: string) {
   return createHash("sha256").update(JSON.stringify([id, cwd])).digest("hex");
 }
 
+/** State file key from before sessions were shared across models; still read for old mappings. */
+export function legacySessionKey(id: string, cwd: string, model: string) {
+  return createHash("sha256").update(JSON.stringify([id, cwd, model])).digest("hex");
+}
+
 export type TurnEvent =
   | { type: "text"; delta: string }
   | { type: "reasoning"; delta: string }

@@ -5,7 +5,8 @@
 //  - title:         first line of the first user message; no agy call.
 //  - compaction:    agy writes OpenCode's standard summary in its main session,
 //                   with no tools; the next turn starts a new agy session.
-//  - generate:      (e.g. /goal's reviewer) a one-off agy session, see model.ts.
+//  - generate:      (e.g. /goal's reviewer) a fork of the main agy session, or a
+//                   one-off agy session when it cannot fork, see model.ts.
 //  - retry:         off; a retry would re-send a turn after agy may have run tools.
 //  - model.request: tags the request kind (the provider refuses untagged
 //                   requests and titles) and the selected variant (= effort).
