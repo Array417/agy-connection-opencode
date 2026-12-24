@@ -14,8 +14,10 @@ const fake = fileURLToPath(new URL("./fixtures/fake-agy.mjs", import.meta.url));
 
 function capture(filtered, custom) {
   const plugin = new URL(filtered ? "../" : "./fixtures/unfiltered/", import.meta.url);
+  const plugins = [{ package: plugin.href, options: { agyPath: fake } }];
+  if (filtered) plugins.splice(custom ? 1 : 0, 0, new URL("./fixtures/system-hook/", import.meta.url).href);
   writeFileSync(join(cwd, ".config/opencode/opencode.json"), JSON.stringify({
-    plugins: [{ package: plugin.href, options: { agyPath: fake } }],
+    plugins,
     ...(custom && { default_agent: "reviewer", agents: { reviewer: { mode: "primary", system: role } } }),
   }));
   execFileSync("opencode", ["run", "--standalone", "-m", "antigravity/gemini-4-neon", "SYSTEM"], {
@@ -25,6 +27,11 @@ function capture(filtered, custom) {
   const files = readdirSync(state);
   assert.equal(files.length, 1, "expected a single fake ACP session");
   const { system } = JSON.parse(readFileSync(join(state, files[0]), "utf8"));
+  if (filtered) {
+    assert.equal(readFileSync(join(cwd, "hook-order"), "utf8"), custom ? "after" : "before");
+    assert.doesNotMatch(system, /EXTRA-SYSTEM-MARKER|LATE-EDIT/);
+    assert.match(system, /<available_skills>/);
+  }
   rmSync(state, { recursive: true });
   // Keep random registration IDs and temp paths from changing the token counts.
   return system.replace(/opencode_[a-f0-9]{20}/g, "opencode_0123456789abcdef0123")

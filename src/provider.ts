@@ -5,6 +5,7 @@ import { AgyLanguageModel } from "./language-model/model.js";
 import { attach } from "./agy/lifecycle.js";
 
 export interface AntigravitySettings extends AgyOptions {
+  providerID?: string;
   /** Append debug logs to this file. Also settable with AGY_BRIDGE_LOG. */
   logFile?: string;
   /** The plugin must resolve the session directory. Only standalone callers use cwd. */
@@ -42,7 +43,7 @@ export function createAntigravity(settings: AntigravitySettings = {}, pluginDire
     return dir;
   };
 
-  const languageModel = (modelId: string) => new AgyLanguageModel(modelId, host, cwd);
+  const languageModel = (modelId: string) => new AgyLanguageModel(modelId, host, cwd, settings.providerID);
   return Object.assign((modelId: string) => languageModel(modelId), {
     specificationVersion: "v3" as const,
     log: host.log,

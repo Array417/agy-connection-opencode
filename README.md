@@ -12,7 +12,8 @@
 - `generate_image` 在 agy 內執行，毋須額外授權。agy 會將圖片存放在自己的資料目錄（`~/.gemini/<appDataDir>/brain/<session>/`）。由於 ACP 沒有回報檔案路徑，橋接程式會在推理區塊顯示儲存位置。要將圖片放入專案，模型會透過 OpenCode 的 shell 工具複製檔案，並由 OpenCode 處理寫入權限。agy 模型只會看到 agy 提供的圖片工具，其他供應商仍可使用 OpenCode 的 `generate_image`。agy 的檔案工具維持停用，所有檔案操作都經 OpenCode 的權限檢查。
 - OpenCode 透過以標準輸入及輸出（stdio）通訊的 MCP 轉接程式向 agy 提供工具。轉接程式會暫停 agy 的工具呼叫，將它以一般工具呼叫交回 OpenCode。OpenCode 依自己的權限設定執行工具，再將結果傳回 agy。
 - 橋接程式只會批准目前回合中，來自指定 `opencode_<session hash>` 伺服器並涉及已登記工具的 ACP 權限請求。這個名稱會寫入系統提示詞，恢復會話時也會沿用，以免令供應商的提示詞快取失效。其餘請求會被拒絕或取消，包括其他伺服器發出的讀取和搜尋請求。每次登記都會產生新的隨機 socket 權杖，透過環境變數傳給轉接程式。橋接程式會核對每次呼叫的權杖，權杖只在執行期間使用。
-- 外掛會保留 agy 原有的系統提示詞，並在只適用於此供應商的 `context` hook 中，一律移除 OpenCode 的第一段系統提示詞（已解析的角色或預設提示詞），改從已解析的代理讀取角色，並濾除 `core/date` 和 `core/environment`。自訂角色、`AGENTS.md`、技能、MCP 指令及其他來源會按原有次序保留。若來源中繼資料缺失或與內容不符，則會保留指令文字。
+- 外掛保留 agy 的原生系統提示詞，仿照 OpenCode Claude Agent，在每次 `context`、`compaction` 及 `generate` hook 執行時保存附加指引。角色取自已解析的代理，取代 OpenCode 的首段提示詞。其餘指引依 OpenCode 的來源次序保留 `AGENTS.md`、技能目錄及 MCP 指令等，略過 `core/date` 和 `core/environment`。
+- Bridge 是外部外掛，執行時可能已有其他外掛加入額外段落。有有效的 `metadata.experimental.instructions` 時，只取標有指引來源的段落，略過獨立追加的無來源文字（例如 Ponytail 自動規則、模型身份及 worktree 提示）。若原指引文字已被修改，保留修改後的文字；完全沒有有效來源資料時，保留當時首段以後的文字。保存後修改 `event.system` 不會影響該次請求。必要規則請放在 `AGENTS.md` 或代理的 `system`。主動指定技能及呼叫 `skill` 工具仍可載入正文。
 - 外掛透過 ACP 的 `_meta.antigravity.systemPrompt.append` 附加其餘指令與 MCP 工具結構描述（否則 agy 會嘗試使用 `read_file` 從磁碟讀取）。啟動時，ACP `initialize` 回應必須包含 `agentCapabilities._meta.antigravity.systemPrompt.append: true`。此功能已在 agy 1.5.30 驗證。
 
 ## 原始碼結構

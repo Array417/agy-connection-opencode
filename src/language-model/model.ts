@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import type { AgyHost } from "../agy/host.js";
 import { legacySessionKey, sessionKey, type EventQueue } from "../agy/session.js";
 import { checkpoint, checkpointFiles, hashUser } from "../context/history.js";
-import { KIND_HEADER, VARIANT_HEADER } from "../context/instructions.js";
+import { INSTRUCTIONS_OPTION, KIND_HEADER, VARIANT_HEADER } from "../context/instructions.js";
 import { toolSchemaSection } from "../tools/schema.js";
 import { fileBlock, isToolMedia, userBlocks } from "./messages.js";
 import { toMcpResult } from "../tools/result.js";
@@ -24,12 +24,16 @@ const AGY_OWNED_TOOLS = new Set(["generate_image"]);
 
 export class AgyLanguageModel implements LanguageModelV3 {
   readonly specificationVersion = "v3" as const;
-  readonly provider = "antigravity";
   readonly supportedUrls = {};
   private readonly model: string;
   private readonly thought?: string;
 
-  constructor(readonly modelId: string, private host: AgyHost, private cwd: (sessionID: string) => Promise<string>) {
+  constructor(
+    readonly modelId: string,
+    private host: AgyHost,
+    private cwd: (sessionID: string) => Promise<string>,
+    readonly provider = "antigravity",
+  ) {
     [this.model, this.thought] = modelId.split(":") as [string, string | undefined];
   }
 
@@ -42,14 +46,17 @@ export class AgyLanguageModel implements LanguageModelV3 {
     const warnings: SharedV3Warning[] = [];
     for (const k of ["temperature", "topP", "topK", "seed", "stopSequences", "presencePenalty", "frequencyPenalty"] as const)
       if (options[k] !== undefined) warnings.push({ type: "unsupported", feature: k });
-    if (kind === "generate") return this.generate(options, warnings);
+    const captured = options.providerOptions?.[this.provider]?.[INSTRUCTIONS_OPTION];
+    // Standalone SDK callers have no OpenCode hook. An empty snapshot is intentional.
+    const system = typeof captured === "string" ? captured
+      : options.prompt.filter(m => m.role === "system").map(m => m.content).join("\n\n");
+    if (kind === "generate") return this.generate(options, warnings, system);
 
     const sessionID = options.headers?.[SESSION_HEADER];
     const { prompt } = options;
     const media = isToolMedia(prompt, prompt.length - 1);
     const last = prompt.at(media ? -2 : -1);
     const metrics = last?.role === "user" ? this.host.metrics() : undefined;
-    const system = prompt.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
     // A compaction only writes text; OpenCode would never run a tool agy called then.
     const offered = (options.tools ?? [])
       .filter((t) => t.type === "function" && !AGY_OWNED_TOOLS.has(t.name))
@@ -140,14 +147,13 @@ export class AgyLanguageModel implements LanguageModelV3 {
    * otherwise in a one-off agy session with the history as a checkpoint. Neither
    * changes the main session. Code mode may send no session ID.
    */
-  private async generate(options: LanguageModelV3CallOptions, warnings: SharedV3Warning[]) {
+  private async generate(options: LanguageModelV3CallOptions, warnings: SharedV3Warning[], system: string) {
     options.abortSignal?.throwIfAborted();
     const { prompt } = options;
     const last = prompt.at(-1);
     if (last?.role !== "user") throw new Error("antigravity: generate requests must end with a user message");
     const sessionID = options.headers?.[SESSION_HEADER]?.trim();
     const cwd = sessionID ? await this.cwd(sessionID) : tmpdir();
-    const system = prompt.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
     const prior = prompt.slice(0, -1).filter((m, i) => m.role !== "system" && !isToolMedia(prompt, i));
     const variant = options.headers?.[VARIANT_HEADER];
     const thought = variant && variant !== "default" ? variant : this.thought;

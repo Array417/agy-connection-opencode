@@ -18,7 +18,7 @@ import { search } from "./search.js";
 import { createAntigravity, type AntigravitySettings } from "./provider.js";
 import { join } from "node:path";
 import { FALLBACK, group, isStale, readCache, runAgyModels, toModelInfo, writeCache, type AgyModel } from "./agy/catalog.js";
-import { agySystem, KIND_HEADER, VARIANT_HEADER } from "./context/instructions.js";
+import { agySystem, INSTRUCTIONS_OPTION, KIND_HEADER, VARIANT_HEADER } from "./context/instructions.js";
 
 export const DEFAULT_PROVIDER_ID = "antigravity";
 const TITLE_MAX = 60;
@@ -29,7 +29,6 @@ export default Plugin.define({
   id: "opencode-antigravity-acp",
   setup: async (ctx) => {
     const options = (ctx.options ?? {}) as AntigravitySettings & {
-      providerID?: string;
       name?: string;
       /** agy model for web searches ("gemini-4-neon:low" by default); false removes the search provider. */
       searchModel?: string | false;
@@ -105,7 +104,9 @@ export default Plugin.define({
     // agent role and project instructions, and tool errors kept as errors.
     const prepare = async (event: SessionContext) => {
       const agent = await ctx.agent.get({ agentID: event.agent }).catch(() => undefined);
-      if (agent) event.system = agySystem(event.system, agent.data.system);
+      // Capture per request, before later hooks can change the shared system array.
+      const role = agent ? agent.data.system : event.system[0]?.text;
+      event.options[INSTRUCTIONS_OPTION] = agySystem(event.system, role);
       // The SDK conversion may flatten an error result to an ordinary text block.
       event.messages = event.messages.map(message => {
         if (message.role !== "tool" && message.role !== "assistant") return message;

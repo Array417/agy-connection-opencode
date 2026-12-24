@@ -75,16 +75,15 @@ const sources = ["core/date", "project/AGENTS.md", "core/environment", "skills",
 const instructions = { type: "text", text: sources.map(s => s.text).join("\n\n"), metadata: { experimental: { instructions: sources } } };
 const extra = { type: "text", text: "Extra plugin instructions" };
 const kept = "from project/AGENTS.md\n\nfrom skills\n\nfrom mcp\n\nfrom custom/date";
-for (const role of [undefined, ""]) {
-  const filtered = agySystem([head, instructions, extra], role);
-  assert.deepEqual(filtered.map(p => p.text), [kept, extra.text]);
-  assert.deepEqual(filtered[0].metadata.experimental.instructions, [sources[1], ...sources.slice(3)]);
-}
-assert.deepEqual(agySystem([head, instructions, extra], "ROLE").map(p => p.text), ["ROLE", kept, extra.text]);
+assert.equal(agySystem([head, extra, instructions, extra]), kept);
+assert.equal(agySystem([head, instructions, extra], "ROLE"), `ROLE\n\n${kept}`);
+assert.equal(agySystem([head, { ...instructions, text: sources[0].text,
+  metadata: { experimental: { instructions: [sources[0]] } } }, extra]), "");
 // Metadata that no longer matches the text keeps the whole part.
 const edited = { ...instructions, text: "An earlier hook replaced this text." };
-assert.deepEqual(agySystem([head, edited], "ROLE"), [{ type: "text", text: "ROLE" }, edited]);
-assert.deepEqual(agySystem([head, extra]), [extra]);
+assert.equal(agySystem([head, edited, extra], "ROLE"), `ROLE\n\n${edited.text}`);
+assert.equal(agySystem([head, extra]), extra.text);
+assert.equal(agySystem([head, { ...extra, metadata: { experimental: { instructions: [null] } } }]), extra.text);
 
 // Normal flow.
 assert.deepEqual(plan([u("1"), a("x")], h(u("1"))), { kind: "continue" });

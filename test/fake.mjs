@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAntigravity } from "../dist/index.js";
-import { KIND_HEADER, VARIANT_HEADER } from "../dist/context/instructions.js";
+import { INSTRUCTIONS_OPTION, KIND_HEADER, VARIANT_HEADER } from "../dist/context/instructions.js";
 
 const fake = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-agy.mjs");
 chmodSync(fake, 0o755);
@@ -24,13 +24,13 @@ let results = 0;
 const ok = (name) => { results++; console.log(`PASS ${name}`); };
 
 /** One OpenCode turn: run tool calls locally until the model stops. */
-async function turn(lm, { key, history, system = "SYS-A", text, content, variant, signal, tools = [READ], kind = "primary" }) {
+async function turn(lm, { key, history, system = "SYS-A", text, content, variant, signal, tools = [READ], kind = "primary", providerOptions }) {
   const prompt = [{ role: "system", content: system }, ...history, { role: "user", content: content ?? txt(text) }];
   const headers = { "x-opencode-session-id": key, [KIND_HEADER]: kind, ...(variant ? { [VARIANT_HEADER]: variant } : {}) };
   let out = "", reasoning = "", calls = 0, finish, error;
   const usage = [];
   for (let step = 0; step < 5; step++) {
-    const { stream } = await lm.doStream({ prompt, tools, headers, abortSignal: signal });
+    const { stream } = await lm.doStream({ prompt, tools, headers, abortSignal: signal, providerOptions });
     const tcs = [];
     for await (const p of stream) {
       if (p.type === "text-delta") out += p.delta;
@@ -98,6 +98,16 @@ assert.match(r.out, /Tools from the `opencode` MCP server/);
 assert.match(r.out, /### read/);
 const systemBefore = r.out;
 ok("system prompt + tool schemas appended");
+
+for (const kind of ["primary", "compaction", "generate"]) {
+  const captured = kind === "primary" ? "" : `SAVED-${kind}`;
+  const providerOptions = { antigravity: { [INSTRUCTIONS_OPTION]: captured } };
+  const { out } = await turn(lm, { key: `snapshot-${kind}`, history: [], text: "SYSTEM", kind, providerOptions });
+  assert.doesNotMatch(out, /SYS-A/);
+  if (kind === "primary") assert.match(out, /### read/);
+  else assert.ok(out.includes(captured));
+}
+ok("primary, compaction and one-off generate prefer the captured instructions, including an empty snapshot");
 
 // 3. Effort from the variant header.
 r = await turn(lm, { key: "s1", history: h1, text: "CONFIG", variant: "low" });
