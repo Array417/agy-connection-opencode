@@ -2,3 +2,4 @@ node_modules/
 dist/
 bridge.log
 metrics.jsonl
+opencode-antigravity-acp-bridge-*.tgz

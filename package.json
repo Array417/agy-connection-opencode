@@ -18,15 +18,22 @@
     "record": "node test/record.mjs",
     "replay": "node test/replay.mjs",
     "test:prompt": "node test/prompt-sim.mjs",
+    "test:pack": "npm pack && node test/pack.mjs",
     "benchmark": "node test/benchmark.mjs",
     "test:live": "node test/smoke.mjs && node test/features.mjs && node test/live-compact.mjs && node test/live-switch.mjs"
   },
   "type": "module",
   "dependencies": {
-    "@ai-sdk/provider": "^3.0.19",
+    "@ai-sdk/provider": "^3.0.19"
+  },
+  "peerDependencies": {
     "@opencode/plugin": "^2.5.1"
   },
+  "peerDependenciesMeta": {
+    "@opencode/plugin": { "optional": true }
+  },
   "devDependencies": {
+    "@opencode/plugin": "^2.5.1",
     "@types/node": "^26.6.12",
     "typescript": "^7.0.2"
   },

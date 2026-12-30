@@ -11,7 +11,7 @@
 //  - model.request: tags the request kind (the provider refuses untagged
 //                   requests and titles) and the selected variant (= effort).
 // It also fills the provider's model list from `agy models`.
-import { Plugin } from "@opencode/plugin";
+import type { Plugin } from "@opencode/plugin";
 import type { SessionContext } from "@opencode/plugin/promise/session";
 import { homedir } from "node:os";
 import { search } from "./search.js";
@@ -25,7 +25,7 @@ const TITLE_MAX = 60;
 
 export const PROVIDER_PACKAGE = "aisdk:opencode-antigravity-acp-bridge";
 
-export default Plugin.define({
+const plugin: Plugin.Plugin = {
   id: "opencode-antigravity-acp",
   setup: async (ctx) => {
     const options = (ctx.options ?? {}) as AntigravitySettings & {
@@ -168,7 +168,9 @@ export default Plugin.define({
       await provider.shutdown().catch(() => undefined);
     };
   },
-});
+};
+
+export default plugin;
 
 function titleFrom(text: string): string {
   const line = text.split("\n").map((l) => l.trim()).find(Boolean) ?? "agy session";
