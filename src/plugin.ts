@@ -23,7 +23,7 @@ import { agySystem, INSTRUCTIONS_OPTION, KIND_HEADER, VARIANT_HEADER } from "./c
 export const DEFAULT_PROVIDER_ID = "antigravity";
 const TITLE_MAX = 60;
 
-export const PROVIDER_PACKAGE = "aisdk:opencode-antigravity-acp";
+export const PROVIDER_PACKAGE = "aisdk:opencode-antigravity-acp-bridge";
 
 export default Plugin.define({
   id: "opencode-antigravity-acp",
@@ -97,7 +97,7 @@ export default Plugin.define({
         if (JSON.stringify(fresh) === JSON.stringify(models)) return;
         models = fresh;
         await ctx.provider.reload();
-      }).catch((e) => console.warn("[opencode-antigravity-acp] agy models failed; using the saved or built-in list:", e?.message ?? e));
+      }).catch((e) => console.warn("[opencode-antigravity-acp-bridge] agy models failed; using the saved or built-in list:", e?.message ?? e));
     }
 
     // Same treatment for every request agy answers: agy's own prompt plus the

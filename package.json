@@ -1,5 +1,5 @@
 {
-  "name": "opencode-antigravity-acp",
+  "name": "opencode-antigravity-acp-bridge",
   "version": "0.1.0",
   "description": "OpenCode provider that runs the official Antigravity CLI (agy acp) with OpenCode tools via MCP",
   "main": "dist/index.js",

@@ -41,7 +41,7 @@ export class AgyLanguageModel implements LanguageModelV3 {
     // Only requests tagged by the plugin should reach agy; titles never do.
     const kind = options.headers?.[KIND_HEADER];
     if (kind !== "primary" && kind !== "compaction" && kind !== "generate") {
-      throw new Error(`antigravity: expected a primary, compaction or generate request, got ${kind || "no request kind"}. Load the opencode-antigravity-acp plugin.`);
+      throw new Error(`antigravity: expected a primary, compaction or generate request, got ${kind || "no request kind"}. Load the opencode-antigravity-acp-bridge plugin.`);
     }
     const warnings: SharedV3Warning[] = [];
     for (const k of ["temperature", "topP", "topK", "seed", "stopSequences", "presencePenalty", "frequencyPenalty"] as const)

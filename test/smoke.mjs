@@ -41,6 +41,6 @@ for (;;) {
   if (steps > 6) throw new Error("too many steps");
 }
 
-const ok = toolCalls > 0 && final.includes("opencode-antigravity-acp") && final.includes("SMOKE-MARKER-42");
+const ok = toolCalls > 0 && final.includes("opencode-antigravity-acp-bridge") && final.includes("SMOKE-MARKER-42");
 console.log(ok ? "PASS" : "FAIL", { toolCalls, final });
 process.exit(ok ? 0 : 1);
