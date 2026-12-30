@@ -1,10 +1,83 @@
-# opencode-antigravity-acp
+# opencode-antigravity-acp-bridge
 
-> **非官方專案。** 這是社群專案，與 Google、Antigravity 團隊及 OpenCode 團隊無關，也未獲他們認可。外掛只透過官方 `agy acp` 介面使用 agy，以 agy 自己的登入執行，不會讀取或保存登入權杖。使用者須自行遵守 Google Antigravity 的服務條款及使用政策。
+這個 OpenCode 外掛透過官方 Antigravity CLI（`agy acp`）接續對話，讓 agy 經 MCP 使用 OpenCode 的工具和權限流程。登入由 agy 處理，外掛不讀取或保存登入權杖。
 
-[開發路線圖及驗收範圍](docs/ROADMAP.md)
+> **非官方社群專案**，與 Google、Antigravity 及 OpenCode 團隊無關，亦未獲其認可。請遵守 [Google Antigravity 服務條款](https://antigravity.google/terms/)。第 6 條容許透過 ACP 等支援介面使用未經修改的官方程式，並禁止將其改作外部代理或推理後端的原始模型代理伺服器。
 
-這個 OpenCode 供應商外掛透過官方 Antigravity CLI（`agy acp`）執行模型，運作方式與 OpenCode 的 Claude Agent 供應商呼叫 `claude` 相同。
+## 安裝與設定
+
+**資料與配額：** 在現有對話切換至 Antigravity 時，先前的提問、其他模型的回答、工具參數和結果，以及最近的附件都可能經 agy 傳給 Google。截短內容不會移除機密資料。如需隔離歷史，請另開空白會話。模型回合、網頁搜尋、摘要及部分背景請求會消耗 Antigravity 配額。
+
+### 1. 準備環境
+
+需要 Node.js 22 或以上、npm、[OpenCode 2](https://opencode.ai/docs/) 和官方 Antigravity CLI。請確保 `node`、`opencode` 和 `agy` 均在 `PATH` 內。以下指令適用於 POSIX shell，路徑以預設設定為例。
+
+```sh
+agy login
+agy login --status
+agy models
+```
+
+Linux 驗證環境：Node.js 22.23.2、OpenCode 2.7.0（模擬 agy 工具回合）、agy 1.6.6（登入、模型清單及 ACP 初始化）。其他平台尚未驗證。agy 必須支援 `systemPrompt.append`。
+
+一般使用者毋須另裝 `@opencode/plugin`。從原始碼建置時，`npm ci` 會安裝開發用 SDK。若在其他 TypeScript 專案直接匯入此外掛的型別，請在該專案加入 `@opencode/plugin@^2.5.1` 作為開發依賴。
+
+### 2. 選擇安裝來源
+
+**本機套件（`.tgz`）**：在套件檔所在目錄執行。請按實際版本修改檔名。
+
+```sh
+prefix="$HOME/.local/share/opencode-antigravity-acp-bridge"
+npm install --prefix "$prefix" --ignore-scripts ./opencode-antigravity-acp-bridge-0.1.0.tgz
+plugin="$prefix/node_modules/opencode-antigravity-acp-bridge"
+```
+
+**原始碼**：下載或複製此儲存庫後，在根目錄執行：
+
+```sh
+npm ci
+npm run build
+plugin="$PWD"
+```
+
+**npm（版本發佈後）**：由 OpenCode 按套件名稱載入。先取出同一版本隨附的代理檔：
+
+```sh
+plugin="$(mktemp -d)"
+npm pack opencode-antigravity-acp-bridge@0.1.0 --pack-destination "$plugin"
+tar -xzf "$plugin/opencode-antigravity-acp-bridge-0.1.0.tgz" -C "$plugin" package/agents
+plugin="$plugin/package"
+```
+
+### 3. 安裝 agy 代理
+
+在同一個終端機執行。遇到同名檔案時，請先比對或備份自訂內容，再決定是否覆寫。
+
+```sh
+mkdir -p "$HOME/.gemini/config/agents"
+cp -i "$plugin/agents/opencode-bridge.md" "$plugin/agents/opencode-search.md" "$HOME/.gemini/config/agents/"
+```
+
+### 4. 載入外掛
+
+將以下設定合併至 `~/.config/opencode/opencode.jsonc`。已有 `plugins` 時只加入一個項目，保留其他設定。外掛會自動註冊 `antigravity` 供應商。
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    { "package": "/absolute/path/to/opencode-antigravity-acp-bridge" }
+  ]
+}
+```
+
+- **本機套件或原始碼**：將 `package` 值改成 `echo "$plugin"` 顯示的絕對目錄，保留該目錄。可用 `node "$plugin/dist/agy/health.js"` 檢查安裝，毋須發送模型請求。
+- **npm**：將該項改成 `{ "package": "opencode-antigravity-acp-bridge@0.1.0" }`。舊名稱 `opencode-antigravity-acp` 在 npm 屬於另一個專案，請勿用它安裝本外掛。
+- **升級**：原有 `file:///…` 路徑仍指向同一目錄時毋須修改。切換來源時只替換 `package`，保留 `options`，避免重複載入。外掛 ID、供應商 ID、會話和快取目錄維持不變。
+
+在 OpenCode 執行 `/reload`，從模型選單選擇 **Antigravity (agy)** 下可用的模型。若未列出，請核對 `agy models`、兩個代理檔及外掛路徑。
+
+## 運作方式
 
 - 使用 agy 自己的登入機制。橋接程式完全交由 agy 管理登入權杖。
 - 每組 OpenCode 會話和工作目錄對應一個持續保存的 ACP 會話。`agy acp --process-per-session` 會為每個會話啟動獨立的工作程序。
@@ -28,22 +101,7 @@
 | `src/tools/` | 管理 MCP 伺服器、stdio 轉接、權限及工具結構描述 |
 | `src/metrics/` | 選用的本機回合統計及百分位報表 |
 
-## 安裝與設定
-
-```sh
-npm install && npm run build
-mkdir -p ~/.gemini/config/agents && cp agents/opencode-bridge.md agents/opencode-search.md ~/.gemini/config/agents/
-```
-
-在 `~/.config/opencode/opencode.jsonc` 加入以下外掛設定。外掛會自行註冊 `antigravity` 供應商，因此 `provider` 項目可省略。
-
-```jsonc
-"plugins": [
-  {
-    "package": "file:///ABSOLUTE/PATH"   // 從 ./server 載入 dist/plugin.js
-  }
-]
-```
+## 外掛選項
 
 可用選項包括 `providerID`（預設為 `antigravity`）、`name`、`agyPath`、`appDataDir`、`idleMs`、`stateFile`、`nodePath`、`logFile`、`compactAt`（預設為 `400000`，設為 `0` 可關閉）、`cancelGraceMs`（預設為 `10000`）及 `searchModel`（預設為 `gemini-4-neon:low`，設為 `false` 可停用搜尋供應商）。
 
@@ -91,6 +149,13 @@ npm run metrics -- /absolute/path/metrics.jsonl
 
 在終端機執行一次 `agy login` 即可登入，可用 `agy login --status` 查看登入狀態。與 OpenCode 的 Claude Agent 整合一樣，此外掛也會在 `/connect` 列出 **Antigravity (agy)**，並提供一種 `external` 登入方式，顯示為「Antigravity CLI login (agy login)」。連接時只會記錄此供應商使用 agy 自己的登入機制。agy 將登入憑證存放在系統鑰匙圈，並自行處理憑證的讀取。供應商在連接前後均可使用。
 
+若終端機已登入，OpenCode 卻無法使用 agy，請在**執行 OpenCode 服務的環境**檢查：
+
+- `CLI_NOT_FOUND`：執行 `command -v agy`。若桌面程式的 `PATH` 不同，可在外掛項目加入 `"options": { "agyPath": "/absolute/path/to/agy" }`，填入該執行檔的實際路徑。
+- `AUTH_REQUIRED`：用同一個執行檔執行 `agy login --status`。確認服務使用相同的作業系統帳戶，並能存取已解鎖的系統鑰匙圈。遠端主機、容器及 Linux 無桌面環境可能無法共用本機登入，詳見 [agy 登入排錯](https://antigravity.google/docs/cli/troubleshooting/)。
+
+`appDataDir` 用來隔離會話和記憶。排查登入問題時毋須更改這個選項或複製憑證。
+
 ### 模型與推理強度
 
 模型清單來自 `agy models`，快取位於 `~/.local/state/opencode-antigravity-acp/models.json`，在背景最多每日更新一次。首次執行前會使用內建清單。外掛按基礎模型整理 agy 模型 ID，並將推理強度對應到 OpenCode 的模型變體。
@@ -104,7 +169,7 @@ npm run metrics -- /absolute/path/metrics.jsonl
 
 可透過 OpenCode 的模型變體選單切換推理強度。若未選擇變體，agy 會沿用目前的強度。舊有的 `model:effort` 格式（例如 `gemini-4-neon:high`）仍然適用。
 
-重新建置後，請重啟 OpenCode 背景服務，因為服務會快取供應商模組。也可用 `opencode run --standalone -m antigravity/gemini-4-neon#high "..."` 測試。
+重新建置後，可在 OpenCode 執行 `/reload`。若要測試真實回合，請按可用模型替換下例的模型 ID：`opencode run --standalone -m antigravity/gemini-4-neon#high "..."`。這會消耗配額。
 
 在 OpenCode 中須透過外掛載入此供應商，才能安裝 `model.request` hook。若只載入 `dist/index.js`，未加標記的請求會被拒絕。
 
@@ -196,6 +261,10 @@ OpenCode 壓縮後，歷史以摘要開頭，不再延續 agy 已收到的訊息
 各工作程序共用已設定的 agy 資料目錄、登入和全域設定。
 
 ## 測試
+
+[開發路線圖及驗收範圍](https://github.com/Array417/agy-connection-opencode/blob/master/docs/ROADMAP.md)。以下開發指令均在原始碼根目錄執行。
+
+`npm run test:pack` 會在根目錄建立 `.tgz`，在臨時目錄全新安裝該套件，複製兩個代理檔，再用 OpenCode CLI 和模擬 agy 執行一次 `read`，驗證結果能經 MCP 傳回。安裝相依套件可能需要網絡連線，測試不消耗模型配額。
 
 執行 `make help` 查看捷徑。`make baseline` 會讀取被動統計及執行模擬基準，`make check` 會建置、跑離線測試、模擬基準、OpenCode 提示詞測試及檢查差異。`make prompt` 和 `make check` 需要已安裝 OpenCode CLI。`make live` 和 `make bench-live` 會消耗模型配額。
 

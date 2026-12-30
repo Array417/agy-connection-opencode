@@ -423,32 +423,20 @@ env -i HOME=$(mktemp -d) PATH="$(dirname "$(which node)"):/usr/bin:/bin" npm tes
 
 ---
 
-## [!] 10. npm 套件名稱——**需要使用者決定，不要自行執行**
+## [x] 10. npm 套件名稱
 
 **背景：** npm 上的 `opencode-antigravity-acp` 已被另一個專案使用（system1970/orkestrate）。
 
-**風險：** 套件名稱同時出現在 `src/plugin.ts` 的 `id: "opencode-antigravity-acp"`、`PROVIDER_PACKAGE = "aisdk:opencode-antigravity-acp"`、README 的安裝設定，以及使用者自己的 `opencode.jsonc`。改名會令現有設定失效（違反「不破壞使用者」原則）。
-
-**步驟：**
-1. 問使用者兩件事：
-   - 是否發佈到 npm？
-   - 若發佈，新名稱是甚麼（例如 `@array417/opencode-antigravity-acp` 這類 scoped 名稱）？
-2. 使用者決定後才改：
-   - 只改 `package.json` 的 `name`。
-   - `PROVIDER_PACKAGE` 必須與新名稱一致，`aisdk:` 前綴保留。
-   - 外掛 `id` 和供應商 ID（`antigravity`）**保持不變**，避免使用者的狀態和設定失效。
-   - 更新 README 安裝段落；在 README 寫明舊設定要改的那一行。
-3. 若使用者暫時不發佈，標記 `[!]`，原因寫「使用者暫不發佈」。
-
 **完成紀錄：**
 - 2026-12-21。使用者暫不發佈。沒有改動 `name`、`PROVIDER_PACKAGE`、外掛 `id` 或 README。
+- 2026-12-30。套件和 `PROVIDER_PACKAGE` 改用 `opencode-antigravity-acp-bridge`，保留 `aisdk:` 前綴、外掛 ID、供應商 ID 和狀態目錄。README 說明安裝及升級步驟。`npm run test:pack` 已用實際套件、隔離的 OpenCode 設定和模擬 agy 驗證工具回合。
 
 ---
 
 ## 使用者自行處理（執行者不要做，完成全部項目後提醒使用者）
 
-1. `bridge.log` 目前權限是 0664。外掛拒絕寫入不安全的日誌檔，所以除錯日誌由 2026-12-16 起停用。若需要日誌，請自行執行：`chmod 600 /home/ray-ng/side-project/agy-connection-opencode/bridge.log`
-2. 改動 build 好後，在 OpenCode 執行 `/reload`（或重新啟動 OpenCode）載入新版外掛。
+1. 如需除錯日誌，請使用私人目錄內的專用檔案。若已有日誌，確認檔案屬於自己且不是符號連結後，可執行 `chmod 600 /path/to/bridge.log`，以實際日誌路徑取代範例。
+2. 建置後，在 OpenCode 執行 `/reload` 載入新版外掛。
 3. 決定是否向 Google 回報 agy 檔案工具的已知問題（經官方漏洞回報渠道）。
 4. 決定是否在公開 repo 前處理 git 歷史中公開的 commit 作者電郵。
 
