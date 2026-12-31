@@ -1,7 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { AGENTS, prepareAgent } from "./agents.js";
 import { AgyHost } from "./host.js";
 import { runAgyModels } from "./catalog.js";
 
@@ -30,13 +28,7 @@ await check("Login", async () => {
   if (!/\b(signed|logged) in as\b/i.test(await command(["login", "--status"]))) throw new Error("Check agy login --status");
   return "signed in";
 });
-for (const agent of ["opencode-bridge", "opencode-search"]) {
-  await check(agent, () => {
-    const file = join(homedir(), ".gemini/config/agents", agent + ".md");
-    if (!readFileSync(file, "utf8").split(/\r?\n/).includes(`name: ${agent}`)) throw new Error(`Check name in ${file}`);
-    return "installed";
-  });
-}
+for (const agent of AGENTS) await check(agent, () => prepareAgent(agent, "check"));
 await check("Models", async () => String((await runAgyModels(agyPath)).length));
 await check("ACP", async () => {
   const host = new AgyHost({ agyPath, agent: "opencode-bridge" });

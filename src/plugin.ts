@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { search } from "./search.js";
 import { createAntigravity, type AntigravitySettings } from "./provider.js";
 import { join } from "node:path";
+import { prepareAgent } from "./agy/agents.js";
 import { FALLBACK, group, isStale, readCache, runAgyModels, toModelInfo, writeCache, type AgyModel } from "./agy/catalog.js";
 import { agySystem, INSTRUCTIONS_OPTION, KIND_HEADER, VARIANT_HEADER } from "./context/instructions.js";
 
@@ -35,6 +36,9 @@ const plugin: Plugin.Plugin = {
     };
     const providerID = String(options.providerID ?? DEFAULT_PROVIDER_ID);
     const scope = { providerID };
+
+    if (!options.agent || options.agent === "opencode-bridge") prepareAgent("opencode-bridge", "install");
+    if (options.searchModel !== false) prepareAgent("opencode-search", "install");
 
     // The provider is registered here (an `aisdk:` package served by the hooks
     // below), so it shares this module and can resolve each session's directory.
