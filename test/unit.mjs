@@ -1,11 +1,52 @@
 // No agy, no quota: history planning and request refusal.
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AGENTS, prepareAgent } from "../dist/agy/agents.js";
 import { agySystem, KIND_HEADER } from "../dist/context/instructions.js";
 import { checkpoint, checkpointFiles, decide, hashUser, plan } from "../dist/context/history.js";
 import { fingerprints, replySignature } from "../dist/context/fingerprint.js";
 import { createAntigravity } from "../dist/index.js";
 import { EventQueue } from "../dist/agy/session.js";
 import { toStream, toUsage } from "../dist/language-model/stream.js";
+
+// A fresh home needs no setup. Reloads preserve custom agents and repair missing files.
+{
+  const home = mkdtempSync(join(tmpdir(), "agy-agents-"));
+  const dir = join(home, ".gemini/config/agents");
+  const bridge = join(dir, "opencode-bridge.md");
+  const search = join(dir, "opencode-search.md");
+  const install = () => AGENTS.forEach(name => prepareAgent(name, "install", home));
+  try {
+    assert.match(prepareAgent("opencode-bridge", "check", home), /bundled/);
+    assert.ok(!existsSync(dir));
+    install();
+    for (const name of AGENTS) {
+      assert.deepEqual(readFileSync(join(dir, `${name}.md`)), readFileSync(`agents/${name}.md`));
+    }
+    const custom = readFileSync(bridge, "utf8") + "\nCustom instructions\n";
+    writeFileSync(bridge, custom);
+    rmSync(search);
+    install();
+    assert.equal(readFileSync(bridge, "utf8"), custom);
+    assert.ok(existsSync(search));
+    rmSync(bridge);
+    mkdirSync(join(dir, "opencode-bridge"));
+    writeFileSync(join(dir, "opencode-bridge/agent.md"), custom);
+    install();
+    assert.ok(!existsSync(bridge));
+    writeFileSync(search, "unrelated file");
+    assert.throws(install, /Left unchanged/);
+    assert.equal(readFileSync(search, "utf8"), "unrelated file");
+    rmSync(search);
+    symlinkSync(join(home, "outside"), search);
+    assert.throws(install, /Left unchanged/);
+    assert.ok(!existsSync(join(home, "outside")));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
 
 // A late call belongs to the next step; never batch across intervening text.
 {
