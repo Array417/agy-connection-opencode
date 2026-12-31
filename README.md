@@ -8,21 +8,33 @@
 
 **資料與配額：** 在現有對話切換至 Antigravity 時，先前的提問、其他模型的回答、工具參數和結果，以及最近的附件都可能經 agy 傳給 Google。截短內容不會移除機密資料。如需隔離歷史，請另開空白會話。模型回合、網頁搜尋、摘要及部分背景請求會消耗 Antigravity 配額。
 
-### 1. 準備環境
+### 快速開始
 
-需要 Node.js 22 或以上、npm、[OpenCode 2](https://opencode.ai/docs/) 和官方 Antigravity CLI。請確保 `node`、`opencode` 和 `agy` 均在 `PATH` 內。以下指令適用於 POSIX shell，路徑以預設設定為例。
+需要 [OpenCode 2](https://opencode.ai/docs/)、Node.js 22 或以上及官方 Antigravity CLI。請確保 OpenCode 能從 `PATH` 找到 `node` 和 `agy`，並已用 `agy login` 登入。
 
-```sh
-agy login
-agy login --status
-agy models
+套件發佈至 npm 後，只需將以下設定加入 `~/.config/opencode/opencode.jsonc`。若已有 `plugins` 清單，請保留原有項目並加入套件名稱。
+
+```json
+{
+  "plugins": [
+    "opencode-antigravity-acp-bridge"
+  ]
+}
 ```
 
-Linux 驗證環境：Node.js 22.23.2、OpenCode 2.7.0（模擬 agy 工具回合）、agy 1.6.6（登入、模型清單及 ACP 初始化）。其他平台尚未驗證。agy 必須支援 `systemPrompt.append`。
+OpenCode 會下載外掛並註冊 `antigravity` 供應商。載入後，在模型選單選擇 **Antigravity (agy)** 下的模型即可。如未列出，請執行 `/reload`，並核對 `agy login --status` 及 `agy models`。舊名稱 `opencode-antigravity-acp` 在 npm 屬於另一個專案。
+
+### agy 代理自動安裝
+
+外掛載入時會在執行 OpenCode 服務的使用者目錄 `~/.gemini/config/agents/` 補上缺少的 `opencode-bridge.md` 和 `opencode-search.md`。毋須手動下載或複製。設定 `searchModel: false` 時會略過搜尋代理。代理檔屬於 agy 全域設定，移除外掛時會保留。
+
+已有同名代理（包括 `<名稱>/agent.md`）時會沿用原檔，升級或重新載入也不會覆寫自訂內容。若有名稱不符的檔案、符號連結或目錄不可寫，請按錯誤訊息檢查路徑及權限。如需恢復套件預設值，請先將自訂檔案備份至代理目錄以外，再執行 `/reload`。
+
+### 本機安裝及開發
+
+Linux 驗證環境：Node.js 22.23.2、OpenCode 2.7.0（模擬 agy 工具回合）、agy 1.6.7（登入、模型清單及 ACP 初始化）。其他平台尚未驗證。agy 必須支援 `systemPrompt.append`。
 
 一般使用者毋須另裝 `@opencode/plugin`。從原始碼建置時，`npm ci` 會安裝開發用 SDK。若在其他 TypeScript 專案直接匯入此外掛的型別，請在該專案加入 `@opencode/plugin@^2.5.1` 作為開發依賴。
-
-### 2. 選擇安裝來源
 
 **本機套件（`.tgz`）**：在套件檔所在目錄執行。請按實際版本修改檔名。
 
@@ -40,42 +52,7 @@ npm run build
 plugin="$PWD"
 ```
 
-**npm（版本發佈後）**：由 OpenCode 按套件名稱載入。先取出同一版本隨附的代理檔：
-
-```sh
-plugin="$(mktemp -d)"
-npm pack opencode-antigravity-acp-bridge@0.1.0 --pack-destination "$plugin"
-tar -xzf "$plugin/opencode-antigravity-acp-bridge-0.1.0.tgz" -C "$plugin" package/agents
-plugin="$plugin/package"
-```
-
-### 3. 安裝 agy 代理
-
-在同一個終端機執行。遇到同名檔案時，請先比對或備份自訂內容，再決定是否覆寫。
-
-```sh
-mkdir -p "$HOME/.gemini/config/agents"
-cp -i "$plugin/agents/opencode-bridge.md" "$plugin/agents/opencode-search.md" "$HOME/.gemini/config/agents/"
-```
-
-### 4. 載入外掛
-
-將以下設定合併至 `~/.config/opencode/opencode.jsonc`。已有 `plugins` 時只加入一個項目，保留其他設定。外掛會自動註冊 `antigravity` 供應商。
-
-```jsonc
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": [
-    { "package": "/absolute/path/to/opencode-antigravity-acp-bridge" }
-  ]
-}
-```
-
-- **本機套件或原始碼**：將 `package` 值改成 `echo "$plugin"` 顯示的絕對目錄，保留該目錄。可用 `node "$plugin/dist/agy/health.js"` 檢查安裝，毋須發送模型請求。
-- **npm**：將該項改成 `{ "package": "opencode-antigravity-acp-bridge@0.1.0" }`。舊名稱 `opencode-antigravity-acp` 在 npm 屬於另一個專案，請勿用它安裝本外掛。
-- **升級**：原有 `file:///…` 路徑仍指向同一目錄時毋須修改。切換來源時只替換 `package`，保留 `options`，避免重複載入。外掛 ID、供應商 ID、會話和快取目錄維持不變。
-
-在 OpenCode 執行 `/reload`，從模型選單選擇 **Antigravity (agy)** 下可用的模型。若未列出，請核對 `agy models`、兩個代理檔及外掛路徑。
+在快速開始的 `plugins` 清單中，以 `echo "$plugin"` 顯示的絕對目錄取代套件名稱，並保留該目錄。若原有 `file:///…` 路徑仍指向同一目錄則毋須修改。切換來源時只替換 `package`，保留 `options`，避免重複載入。可用 `node "$plugin/dist/agy/health.js"` 檢查安裝，毋須發送模型請求。
 
 ## 運作方式
 
@@ -109,7 +86,7 @@ cp -i "$plugin/agents/opencode-bridge.md" "$plugin/agents/opencode-search.md" "$
 
 ### 健康檢查、逾時及錯誤
 
-建置後執行 `npm run health`（或 `npm run health -- /path/to/agy`）。依序檢查 Node、CLI 版本、登入狀態、兩個代理檔的名稱、模型清單和 ACP 初始化。使用本機預設設定，不讀取 OpenCode 外掛設定，不建立模型回合；模型清單及登入狀態可能需要連線。
+建置後執行 `npm run health`（或 `npm run health -- /path/to/agy`）。依序檢查 Node、CLI 版本、登入狀態、兩個代理檔、模型清單和 ACP 初始化。若尚未安裝代理檔，會檢查套件內的範本並提示外掛載入時會自動安裝。健康檢查本身不安裝代理檔、不讀取 OpenCode 外掛設定、不建立模型回合；模型清單及登入狀態可能需要連線。
 
 下列外掛 `options` 以毫秒為單位，`0` 停用對應計時器。
 
@@ -264,7 +241,7 @@ OpenCode 壓縮後，歷史以摘要開頭，不再延續 agy 已收到的訊息
 
 [開發路線圖及驗收範圍](https://github.com/Array417/agy-connection-opencode/blob/master/docs/ROADMAP.md)。以下開發指令均在原始碼根目錄執行。
 
-`npm run test:pack` 會在根目錄建立 `.tgz`，在臨時目錄全新安裝該套件，複製兩個代理檔，再用 OpenCode CLI 和模擬 agy 執行一次 `read`，驗證結果能經 MCP 傳回。安裝相依套件可能需要網絡連線，測試不消耗模型配額。
+`npm run test:pack` 會在根目錄建立 `.tgz`，在臨時目錄全新安裝該套件，用 OpenCode CLI 和模擬 agy 驗證兩個代理檔自動安裝，並執行一次 `read`，確認結果能經 MCP 傳回。安裝相依套件可能需要網絡連線，測試不消耗模型配額。
 
 執行 `make help` 查看捷徑。`make baseline` 會讀取被動統計及執行模擬基準，`make check` 會建置、跑離線測試、模擬基準、OpenCode 提示詞測試及檢查差異。`make prompt` 和 `make check` 需要已安裝 OpenCode CLI。`make live` 和 `make bench-live` 會消耗模型配額。
 
